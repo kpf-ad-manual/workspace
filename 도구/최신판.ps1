@@ -1,10 +1,17 @@
 ﻿#requires -Version 5.1
-param([string]$Source)
+param([string]$Source, [string]$Target)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$runtime = Join-Path $PSScriptRoot '.runtime'
+if ($Target) { $root = (Resolve-Path -LiteralPath $Target).ProviderPath }
+$runtime = Join-Path $root '도구/.runtime'
 $installedVersion = Join-Path $root 'VERSION'
 $current = [version][IO.File]::ReadAllText($installedVersion).Trim()
+$pptPaths = @(
+    '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx',
+    '.agents/skills/ppt/scripts/workbook.py', '.agents/skills/ppt/scripts/proposal.py',
+    '.agents/skills/ppt/scripts/export.ps1'
+)
+$needsPpt = @($pptPaths | Where-Object { !(Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf) }).Count -gt 0
 $scratch = $null
 try {
     if ($Source) {
@@ -23,7 +30,7 @@ try {
         $slug = $Matches[1] -creplace '\.git$',''
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $next = [version](Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/$slug/HEAD/VERSION").Content.Trim()
-        if ($next -le $current) { Write-Output "현재 판 $current."; return }
+        if ($next -lt $current -or ($next -eq $current -and !$needsPpt)) { Write-Output "현재 판 $current."; return }
 
         $scratch = Join-Path $runtime ('update-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $scratch | Out-Null
@@ -38,19 +45,19 @@ try {
             throw '다운로드 도중 배포판이 바뀌었습니다. 최신판 확인을 다시 실행해 주세요.'
         }
     }
-    if ($next -le $current) { Write-Output "현재 판 $current."; return }
+    if ($next -lt $current -or ($next -eq $current -and !$needsPpt)) { Write-Output "현재 판 $current."; return }
 
-    $paths = @('AGENTS.md', '.agents/skills/mix/SKILL.md', '.agents/skills/hwp-docs/SKILL.md', 'VERSION')
+    $paths = @('AGENTS.md', '.agents/skills/mix/SKILL.md', '.agents/skills/hwp-docs/SKILL.md') +
+        $pptPaths + @('도구/최신판.ps1', 'VERSION')
     foreach ($relative in $paths) {
         if (!(Test-Path -LiteralPath (Join-Path $release $relative) -PathType Leaf)) {
             throw "배포 파일 누락 $relative"
         }
-        if (!(Test-Path -LiteralPath (Split-Path -Parent (Join-Path $root $relative)) -PathType Container)) {
-            throw '작업 폴더 구성이 없습니다. 설치를 먼저 실행해 주세요.'
-        }
     }
     foreach ($relative in $paths) {
-        Copy-Item -LiteralPath (Join-Path $release $relative) -Destination (Join-Path $root $relative) -Force
+        $destination = Join-Path $root $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $release $relative) -Destination $destination -Force
     }
     Write-Output "$current → $next 규칙과 스킬을 갱신했습니다. 새 채팅에서 변경된 규칙이 적용됩니다."
 } finally {

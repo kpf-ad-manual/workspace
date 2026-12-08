@@ -11,6 +11,14 @@
 !/.agents/skills/mix/SKILL.md
 !/.agents/skills/hwp-docs/
 !/.agents/skills/hwp-docs/SKILL.md
+!/.agents/skills/ppt/
+!/.agents/skills/ppt/SKILL.md
+!/.agents/skills/ppt/assets/
+!/.agents/skills/ppt/assets/master.pptx
+!/.agents/skills/ppt/scripts/
+!/.agents/skills/ppt/scripts/workbook.py
+!/.agents/skills/ppt/scripts/proposal.py
+!/.agents/skills/ppt/scripts/export.ps1
 !/도구/
 !/도구/설치.ps1
 !/도구/최신판.ps1

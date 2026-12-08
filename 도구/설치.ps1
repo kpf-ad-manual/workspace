@@ -15,6 +15,9 @@ if ($RepositoryUrl -and $RepositoryUrl -cnotmatch '^https://github\.com/[A-Za-z0
 $files = @(
     '.gitignore', '.gitattributes', 'AGENTS.md', 'README.md', 'VERSION',
     '.agents/skills/mix/SKILL.md', '.agents/skills/hwp-docs/SKILL.md',
+    '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx',
+    '.agents/skills/ppt/scripts/workbook.py', '.agents/skills/ppt/scripts/proposal.py',
+    '.agents/skills/ppt/scripts/export.ps1',
     '도구/설치.ps1', '도구/최신판.ps1', '도구/사용자설치.ps1', '도구/corp-ca.pem',
     '도구/package.json', '도구/package-lock.json', '도구/표본.hwpx', '도구/표본.pdf'
 )
