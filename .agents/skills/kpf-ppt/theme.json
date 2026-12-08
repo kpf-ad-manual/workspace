@@ -1,0 +1,27 @@
+{
+  "font": "Pretendard",
+  "brand": "104573",
+  "brandDeep": "0D3152",
+  "accent": "4F97D1",
+  "brandT2": "4F97D1",
+  "brandT3": "92BBDD",
+  "brandT4": "D7E7F3",
+  "brandPale": "EAF2F8",
+  "ink": "222222",
+  "text": "3A4654",
+  "mute": "5A6678",
+  "caption": "8A94A2",
+  "source": "5F6B78",
+  "white": "FFFFFF",
+  "surface2": "EFF2F6",
+  "surface3": "F4F6F9",
+  "geometry": {
+    "left": 0.52,
+    "width": 12.27,
+    "headingY": 0.82,
+    "headingSize": 26,
+    "bodyMin": 12,
+    "footerStart": 6.85,
+    "corner": 0.16
+  }
+}

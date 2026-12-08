@@ -74,9 +74,9 @@ function Install-WorkspacePython {
         $pipPython = $python
         $pipOptions = @('--python', $workspacePython)
     }
-    & $pipPython -I -m pip @pipOptions --isolated --disable-pip-version-check install --index-url https://pypi.org/simple --cert $Certificate --cache-dir (Join-Path $Runtime 'pip-cache') --only-binary ':all:' 'python-pptx==1.0.2' 'openpyxl==3.1.5'
+    & $pipPython -I -m pip @pipOptions --isolated --disable-pip-version-check install --index-url https://pypi.org/simple --cert $Certificate --cache-dir (Join-Path $Runtime 'pip-cache') --only-binary ':all:' 'python-pptx==1.0.2' 'openpyxl==3.1.5' 'PyMuPDF==1.28.0'
     if ($LASTEXITCODE -ne 0) { throw 'PPT·엑셀 Python 라이브러리 설치에 실패했습니다.' }
-    & $workspacePython -I -c 'from io import BytesIO; from pptx import Presentation; from openpyxl import Workbook, load_workbook; p = Presentation(); p.slides.add_slide(p.slide_layouts[6]); a = BytesIO(); p.save(a); w = Workbook(); w.active.cell(1, 1, 42); b = BytesIO(); w.save(b); assert len(Presentation(a).slides) == 1 and load_workbook(b).active.cell(1, 1).value == 42'
+    & $workspacePython -I -c 'import pymupdf; from io import BytesIO; from pptx import Presentation; from openpyxl import Workbook, load_workbook; p = Presentation(); p.slides.add_slide(p.slide_layouts[6]); a = BytesIO(); p.save(a); w = Workbook(); w.active.cell(1, 1, 42); b = BytesIO(); w.save(b); assert len(Presentation(a).slides) == 1 and load_workbook(b).active.cell(1, 1).value == 42'
     if ($LASTEXITCODE -ne 0) { throw 'PPT·엑셀 Python 라이브러리 읽기·쓰기 시험에 실패했습니다.' }
     Write-Output 'Python PPTX·XLSX 읽기·쓰기 통과'
 }

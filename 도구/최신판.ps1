@@ -9,7 +9,20 @@ $current = [version][IO.File]::ReadAllText($installedVersion).Trim()
 $pptPaths = @(
     '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx',
     '.agents/skills/ppt/scripts/workbook.py', '.agents/skills/ppt/scripts/proposal.py',
-    '.agents/skills/ppt/scripts/export.ps1'
+    '.agents/skills/ppt/scripts/export.ps1',
+    '.agents/skills/kpf-ppt/SKILL.md',
+    '.agents/skills/kpf-ppt/theme.json',
+    '.agents/skills/kpf-ppt/DESIGN-SYSTEM.md',
+    '.agents/skills/kpf-ppt/GATES.md',
+    '.agents/skills/kpf-ppt/package.json',
+    '.agents/skills/kpf-ppt/package-lock.json',
+    '.agents/skills/kpf-ppt/assets/Background_kpf.jpg',
+    '.agents/skills/kpf-ppt/templates/kpf-ppt-template.js',
+    '.agents/skills/kpf-ppt/templates/chat-slide-template.js',
+    '.agents/skills/kpf-ppt/scripts/build_ppt.py',
+    '.agents/skills/kpf-ppt/scripts/kpf_lint.py',
+    '.agents/skills/kpf-ppt/scripts/ppt_lint.py',
+    '.agents/skills/kpf-ppt/scripts/fix-slidenum.py'
 )
 $needsPpt = @($pptPaths | Where-Object { !(Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf) }).Count -gt 0
 $scratch = $null

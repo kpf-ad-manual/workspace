@@ -162,6 +162,8 @@ class Contact:
     name_source: str = ""
     email_source: str = ""
     explicit: bool = False
+    phone: str = ""
+    phone_source: str = ""
 
 
 @dataclass
@@ -170,6 +172,7 @@ class Line:
     product: str
     amount: Decimal
     period: str = ""
+    reach_count: str = ""
     impressions: str = ""
     clicks: str = ""
     views: str = ""
@@ -380,19 +383,25 @@ def contact_fields(sheet, first, last):
     def address(cell):
         return f"{sheet.title}!{cell.coordinate}"
 
-    entries, labeled_emails = [], []
+    entries, labeled_emails, phones = [], [], []
     for row in sheet.iter_rows(min_row=first, max_row=last):
         for cell in row:
             label, sep, inline = text(cell.value).replace("：", ":").partition(":")
             label = label.strip()
             match = CONTACT_NAME.fullmatch(label)
             email_label = CONTACT_EMAIL.fullmatch(label)
-            if not (match or email_label):
+            phone_label = re.fullmatch(r"(?:담당자\s*)?(?:컨택포인트|연락처|전화(?:번호)?|휴대폰|TEL)", label, re.I)
+            if not (match or email_label or phone_label):
                 continue
             right = next((c for c in row[cell.column:cell.column + 3] if text(c.value)), cell)
             down = sheet.cell(cell.row + 1, cell.column) if cell.row < last else cell
             src = cell if sep and inline.strip() else right
             value = inline if sep and inline.strip() else src.value
+            if phone_label:
+                number=re.search(r"(?<!\d)0\d{1,2}[-) ]+\s*\d{3,4}[- ]+\d{4}(?!\d)",text(value))
+                if number:
+                    phones.append((src,number[0]))
+                continue
             if email_label:
                 email = EMAIL_ADDRESS.search(text(value))
                 if email:
@@ -406,6 +415,9 @@ def contact_fields(sheet, first, last):
             if name:
                 entries.append((src, name, bool(match.group(1))))
     if not entries:
+        if len(phones)==1 and len(labeled_emails)<=1:
+            phone,number=phones[0]
+            return [Contact(email=labeled_emails[0][1] if labeled_emails else "",email_source=address(labeled_emails[0][0]) if labeled_emails else "",phone=number,phone_source=address(phone))]
         return [Contact(email=email, email_source=address(cell)) for cell, email in labeled_emails]
     contacts = []
     name_rows = {cell.row for cell, _, _ in entries}
@@ -427,7 +439,9 @@ def contact_fields(sheet, first, last):
         if not email and len(entries) == len(labeled_emails) == 1:
             value_cell, email = labeled_emails[0]
             email_source = address(value_cell)
-        contacts.append(Contact(name, email, address(cell), email_source, explicit))
+        paired_phones=[(c,v) for c,v in phones if (len(entries)==1 or c.row==cell.row)]
+        phone,src=(paired_phones[0][1],address(paired_phones[0][0])) if len(paired_phones)==1 else ("","")
+        contacts.append(Contact(name, email, address(cell), email_source, explicit, phone, src))
     return contacts
 
 
@@ -562,6 +576,7 @@ def read_table(sheet, number, table, end, front, path, workbook):
         "start": by_pattern(headers, r"^시작\s*(?:일|일자)"),
         "end": by_pattern(headers, r"^(?:종료|마감)\s*(?:일|일자)"),
         "impressions": by_pattern(headers, r"^(?:예상\s*|광고\s*)?노출\s*(?:수|량|횟수)"),
+        "reach_count": by_pattern(headers, r"^(?:예상\s*)?도달\s*(?:수|인원|인구|자수)?(?:\s*\(명\))?$"),
         "clicks": by_pattern(headers, r"^(?:예상\s*)?클릭\s*수"),
         "views": by_pattern(headers, r"^(?:예상\s*|광고\s*)?조회\s*(?:수|량|횟수)$"),
         "unit": by_pattern(headers, r"^제안\s*단가") or (
@@ -585,6 +600,11 @@ def read_table(sheet, number, table, end, front, path, workbook):
             c = columns[field]
             return text(sheet.cell(row, c).value) if c else ""
 
+        specification = value("spec")
+        if specification and columns["spec"]:
+            unit_match = re.search(r"[(（]\s*(mm|cm|m|px)\s*[)）]", str(headers[columns["spec"]]), re.I)
+            if unit_match and re.search(r"\d$", specification):
+                specification += " " + unit_match[1]
         period = value("period")
         from_day, to_day = value("start"), value("end")
         if from_day and to_day:
@@ -608,10 +628,10 @@ def read_table(sheet, number, table, end, front, path, workbook):
             supplier = max((declared, supplier), key=lambda item: len(item.name))
         lines.append(Line(media=(site or item) if outdoor else channel, product=item, amount=val,
                           period=normalize_period(period, years), impressions=number_text(value("impressions")),
-                          clicks=number_text(value("clicks")), views=number_text(value("views")),
+                          reach_count=number_text(value("reach_count")), clicks=number_text(value("clicks")), views=number_text(value("views")),
                           unit_price=excel_unit(unit, unit_cell, value("purchase")),
                           location=channel if outdoor else "", quantity=value("quantity"),
-                          specification=value("spec"), target=str(target_cell) if target_cell is not None else "",
+                          specification=specification, target=str(target_cell) if target_cell is not None else "",
                           supplier=supplier))
     if not lines:
         raise ValueError(f"파일 {number} {sheet.title} {header}행에 집행 항목이 없습니다.")
