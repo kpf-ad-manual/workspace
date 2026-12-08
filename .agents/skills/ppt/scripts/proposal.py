@@ -24,7 +24,7 @@ from pptx.oxml.ns import qn
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.util import Inches, Pt
 
-from workbook import PUBLIC_EXCLUSIONS, read_quotes, rounded, text
+from workbook import EMAIL_ADDRESS, Contact, PUBLIC_EXCLUSIONS, read_quotes, rounded, seller_identity, text
 
 
 HERE = Path(__file__).resolve().parent
@@ -121,7 +121,7 @@ class Deck:
         self.layout = next(layout for layout in self.presentation.slide_layouts if layout.name == "DEFAULT")
         self.pages = defaultdict(list)
 
-    def slide(self, title, kind, subtitle=""):
+    def slide(self, title, kind, subtitle="", supplier=""):
         slide = self.presentation.slides.add_slide(self.layout)
         index = len(self.presentation.slides)
         placeholder = next(s for s in self.layout.placeholders
@@ -141,9 +141,11 @@ class Deck:
             box(slide, title, LEFT, 0.73, 11.5, 0.55, 25, BLUE, True)
         if subtitle:
             box(slide, subtitle, LEFT, 1.27, WIDTH, 0.43, 14, GRAY)
+        if supplier:
+            box(slide, "제안사: " + supplier, LEFT, 1.73, WIDTH, .34, 12, BLUE).name = "quote-supplier-label"
         return slide
 
-    def table(self, title, kind, columns, rows, subtitle="", below=None):
+    def table(self, title, kind, columns, rows, subtitle="", below=None, supplier=""):
         size = 14
         initial = below
         offset = below[1] if below else 2.13
@@ -163,7 +165,7 @@ class Deck:
 
         def paint(entries):
             nonlocal initial, offset
-            slide = initial[0] if initial else self.slide(title, kind, subtitle)
+            slide = initial[0] if initial else self.slide(title, kind, subtitle, supplier)
             x = LEFT
             for (label, width) in columns:
                 box(slide, label, x, offset, width, 0.43, 12, WHITE, True, fill=BLUE)
@@ -172,9 +174,13 @@ class Deck:
             for i, (cells, height, bold) in enumerate(entries):
                 x = LEFT
                 for ci, (value, width) in enumerate(zip(cells, widths)):
-                    box(slide, value, x, y, width, height, font(value, width), BLUE if bold else GRAY, bold,
-                        bool(re.search(r"금액|단가|노출|클릭|수량", columns[ci][0])),
-                        PALE if bold or i % 2 == 0 else WHITE)
+                    shape = box(slide, value, x, y, width, height, font(value, width), BLUE if bold else GRAY, bold,
+                                bool(re.search(r"금액|단가|노출|클릭|수량", columns[ci][0])),
+                                PALE if bold or i % 2 == 0 else WHITE)
+                    if columns[ci][0] == "제안사" and value:
+                        shape.name = "quote-supplier-cell"
+                    if kind == "contacts" and ci and value:
+                        shape.name = "quote-contact-name" if ci == 1 else "quote-contact-email"
                     x += width
                 y += height
             initial, offset = None, 2.13
@@ -198,7 +204,7 @@ class Deck:
             used += height
         return paint(chunk) if chunk else last
 
-    def pictures(self, title, label, values, kind, wide=False):
+    def pictures(self, title, label, values, kind, wide=False, supplier=""):
         per_page = 1 if wide else 2
         batches = []
         current = []
@@ -215,7 +221,7 @@ class Deck:
         if current:
             batches.append(current)
         for batch in batches:
-            slide = self.slide(title, kind, label)
+            slide = self.slide(title, kind, label, supplier)
             if len(batch) == 1:
                 image(slide, batch[0], LEFT, 1.91, WIDTH, 4.92)
             else:
@@ -309,12 +315,17 @@ def caption(label, basis):
     return " · ".join(filter(None, (label, public_basis(basis))))
 
 
-def costs(plans):
+def supplier_of(line):
+    return line.supplier.name if line.supplier else ""
+
+
+def costs(plans, with_supplier=False):
     grouped = defaultdict(lambda: Decimal(0))
     for p in plans:
         for line in p.lines:
             label = f"{line.media} · 옥외" if p.outdoor else line.media
-            grouped[label] += line.amount
+            entry = (label, supplier_of(line)) if with_supplier else label
+            grouped[entry] += line.amount
     return grouped
 
 
@@ -329,9 +340,12 @@ def populated_columns(columns, rows):
 def details(deck, plan, label):
     titles = ("옥외 매체 상세" if plan.outdoor else None)
     by_media = defaultdict(list)
+    providers = defaultdict(set)
     for line in plan.lines:
-        by_media[line.media].append(line)
-    for media, lines in by_media.items():
+        supplier = supplier_of(line)
+        by_media[line.media, supplier].append(line)
+        providers[line.media].add(supplier)
+    for (media, supplier), lines in by_media.items():
         title = f"{titles} · {media}" if titles else f"{media} · 집행 내역"
         if plan.outdoor:
             columns = [("위치", 2.00), ("상품", 1.15), ("규격", 0.90), ("기간·노출", 3.05),
@@ -344,7 +358,7 @@ def details(deck, plan, label):
             rows = [[l.product, l.period, l.impressions, l.clicks, l.views, l.unit_price, won(l.amount)] for l in lines]
         columns, rows = populated_columns(columns, rows)
         qualifier = caption(label, plan.basis)
-        detail = deck.table(title, "detail", columns, [(r, False) for r in rows], qualifier)
+        detail = deck.table(title, "detail", columns, [(r, False) for r in rows], qualifier, supplier=supplier)
         y = max((s.top + s.height) / Inches(1) for s in detail.shapes if not s.is_placeholder) + .12
         targeted = list(dict.fromkeys(line.target for line in lines if line.target))
         if targeted and not plan.outdoor:
@@ -355,16 +369,28 @@ def details(deck, plan, label):
                 y += height + .12
             else:
                 detail = deck.table(f"{media} · 타기팅", "detail", [("타기팅", WIDTH)],
-                                    [([v], False) for v in targeted], qualifier)
+                                    [([v], False) for v in targeted], qualifier, supplier=supplier)
                 y = max((s.top + s.height) / Inches(1) for s in detail.shapes if not s.is_placeholder) + .12
-        guides = plan.guides.get(media, [])
+        guides = plan.guides.get(media, []) if len(providers[media]) == 1 else []
         if guides:
             spec_rows = [([product if product else "공통", "\n".join(values)], False) for product, values in guides]
             deck.table(f"{media} · 소재 규격", "guide", [("상품", 2.75), ("소재 규격", 9.52)], spec_rows, label,
-                       below=(detail, y))
+                       below=(detail, y), supplier=supplier)
         deck.pictures(f"{media} · 현장 사진" if plan.outdoor else f"{media} · 게재 화면",
-                      label, plan.pictures.get(media, []), "placement")
+                      label, plan.pictures.get(media, []) if len(providers[media]) == 1 else [], "placement",
+                      supplier=supplier)
     deck.pictures("집행 내역 · 예상 도달", label, plan.reach, "reach", wide=True)
+
+
+def section_contacts(group):
+    suppliers = dict.fromkeys(supplier_of(line) for p in group for line in p.lines if line.supplier)
+    for supplier in suppliers:
+        contacts = [p.contacts[supplier] for p in group if supplier in p.contacts]
+        ranked = [c for c in contacts if c.explicit] or [c for c in contacts if c.name] or contacts
+        first = ranked[0] if ranked else Contact()
+        selected = next((c for c in ranked if c.name == first.name and c.email), first)
+        yield supplier, selected, any(c.name != selected.name or (c.email and c.email != selected.email)
+                                      for c in ranked)
 
 
 def build_deck(plans, brief, combine):
@@ -394,16 +420,23 @@ def build_deck(plans, brief, combine):
         for plan in group:
             details(deck, plan, label)
         for basis, subset in budgets.items():
-            rows = [([media, won(amount)], False) for media, amount in costs(subset).items()]
+            rows = [([media, supplier, won(amount)], False)
+                    for (media, supplier), amount in costs(subset, with_supplier=True).items()]
             for outdoor, name in ((False, "온라인 소계"), (True, "옥외 소계")):
                 if any(p.outdoor for p in subset) and any(not p.outdoor for p in subset):
-                    rows.append(([name, won(sum((p.source_total for p in subset if p.outdoor == outdoor), Decimal(0)))], True))
-            rows.append((["합계", won(sum((p.source_total for p in subset), Decimal(0)))], True))
-            deck.table("총괄 견적", "total", [("매체", 8.5), ("견적 금액", 3.77)], rows, caption(label, basis))
+                    rows.append(([name, "", won(sum((p.source_total for p in subset if p.outdoor == outdoor), Decimal(0)))], True))
+            rows.append((["합계", "", won(sum((p.source_total for p in subset), Decimal(0)))], True))
+            deck.table("총괄 견적", "total", [("매체", 5.35), ("제안사", 3.15), ("견적 금액", 3.77)],
+                       rows, caption(label, basis))
         notes = list(dict.fromkeys(note for p in group for note in p.notes))
         if notes:
             deck.table("유의사항", "notes", [("매체사 제공 유의사항", WIDTH)],
                        [([note], False) for note in notes], label)
+        if any(p.contacts for p in group):
+            rows = [([supplier, contact.name, contact.email], False)
+                    for supplier, contact, _ in section_contacts(group)]
+            deck.table("제안사 연락처", "contacts", [("제안사", 3.45), ("담당자", 2.6), ("이메일", 6.22)],
+                       rows, label)
     return deck
 
 
@@ -417,6 +450,10 @@ def lint(path, deck, plans):
             raise ValueError("재단 마스터 자산이나 레이아웃이 바뀌었습니다.")
         if any(name.startswith("ppt/notesSlides/") for name in result.namelist()):
             raise ValueError("제안서에 발표자 노트가 포함됐습니다.")
+    declared = {seller_identity(supplier_of(line)) for p in plans for line in p.lines if line.supplier}
+    contacts = [contact for plan in plans for contact in plan.contacts.values()]
+    allowed_contact = {"quote-contact-name": {c.name for c in contacts},
+                       "quote-contact-email": {c.email for c in contacts}}
     for number, slide in enumerate(built.slides, 1):
         for shape in slide.shapes:
             if shape.is_placeholder:
@@ -424,8 +461,25 @@ def lint(path, deck, plans):
             if (shape.left < 0 or shape.top < 0 or shape.left + shape.width > Inches(PAGE_W + .005)
                     or shape.top + shape.height > Inches(PAGE_H)):
                 raise ValueError(f"{number}쪽에 슬라이드 바깥 개체가 있습니다.")
-            if shape.has_text_frame and any(not plan.safe(shape.text) for plan in plans if shape.text):
-                raise ValueError(f"{number}쪽에서 내부 문구나 렙사명이 검출됐습니다.")
+            if not shape.has_text_frame or not shape.text:
+                continue
+            value = text(shape.text)
+            if shape.name in allowed_contact:
+                if value not in allowed_contact[shape.name]:
+                    raise ValueError(f"{number}쪽에 원본에서 확인되지 않은 담당자 정보가 있습니다.")
+                continue
+            if EMAIL_ADDRESS.search(value):
+                raise ValueError(f"{number}쪽의 연락처 표 밖에서 이메일이 검출됐습니다.")
+            if shape.name == "quote-supplier-label":
+                name = value.removeprefix("제안사: ").strip()
+            elif shape.name == "quote-supplier-cell":
+                name = value
+            else:
+                name = ""
+            if PUBLIC_EXCLUSIONS.search(value) or (name and seller_identity(name) not in declared):
+                raise ValueError(f"{number}쪽에서 내부 문구나 확인되지 않은 제안사명이 검출됐습니다.")
+            if not name and any(not plan.safe(value) for plan in plans):
+                raise ValueError(f"{number}쪽에서 제안사 표시 영역 밖에 렙사명이 검출됐습니다.")
     if "total" not in deck.pages or "detail" not in deck.pages:
         raise ValueError("집행 내역이나 총괄 견적 장표가 없습니다.")
 
@@ -435,6 +489,12 @@ def quote_json(plan):
             "source_total_cell": plan.total_cell, "source_total": str(plan.source_total),
             "calculated_total": str(plan.calculated_total), "display_total": rounded(plan.source_total),
             "lines": len(plan.lines), "placement_images": sum(map(len, plan.pictures.values())),
+            "suppliers": [{"name": party.name, "source": party.source} for party in
+                          dict.fromkeys(line.supplier for line in plan.lines if line.supplier)],
+            "contacts": [{"supplier": name, "name_source": contact.name_source,
+                          "email_source": contact.email_source} for name in
+                         dict.fromkeys(supplier_of(line) for line in plan.lines if line.supplier)
+                         for contact in [plan.contacts.get(name, Contact())]],
             "guide_sources": dict(plan.guide_sources),
             "image_anchors": [f"{p.sheet}!{p.start}:{p.end}#{p.member}"
                               for pictures in plan.pictures.values() for p in pictures],
@@ -443,6 +503,27 @@ def quote_json(plan):
 
 def basis_warnings(plans):
     return [f"파일 {p.source} {p.sheet}!{p.total_cell} · {p.basis}" for p in plans if "미표기" in p.basis]
+
+
+def supplier_warnings(plans):
+    notices = []
+    for plan in plans:
+        for media in dict.fromkeys(line.media for line in plan.lines):
+            suppliers = {supplier_of(line) for line in plan.lines if line.media == media}
+            if "" in suppliers:
+                notices.append(f"{plan.id} · {media} 제안사 미확인")
+            if len(suppliers) > 1 and (plan.guides.get(media) or plan.pictures.get(media)):
+                notices.append(f"{plan.id} · {media}에 제안사가 여러 곳입니다. 소재 규격·게재 화면의 제안사를 확인해 주세요.")
+    return notices
+
+
+def contact_warnings(plans, combine=False):
+    notices = [f"{plan.id} · {notice}" for plan in plans for notice in plan.contact_warnings]
+    for group in quote_sections(plans, combine):
+        for supplier, _, ambiguous in section_contacts(group):
+            if ambiguous:
+                notices.append(f"{supplier} · 여러 견적에 다른 담당자가 적혀 있어 원본 순서로 선택했습니다.")
+    return notices
 
 
 def main():
@@ -464,7 +545,9 @@ def main():
     plans, unmatched = read_quotes(args.input, brief.get("approved_notes"))
     if args.mode == "inspect":
         print(json.dumps({"plans": [quote_json(p) for p in plans], "unmatched_images": len(unmatched),
-                          "basis_warnings": basis_warnings(plans)}, ensure_ascii=False))
+                          "basis_warnings": basis_warnings(plans), "supplier_warnings": supplier_warnings(plans),
+                          "contact_warnings": contact_warnings(plans)},
+                         ensure_ascii=False))
         return
     if not args.output or args.output.suffix.lower() != ".pptx" or not args.brief:
         ap.error("build에는 --brief와 PPTX --output이 필요합니다.")
@@ -507,6 +590,8 @@ def main():
             raise
     print(json.dumps({"pages": deck.pages, "plans": [quote_json(p) for p in plans],
                       "unmatched_images": len(unmatched), "basis_warnings": basis_warnings(plans),
+                      "supplier_warnings": supplier_warnings(plans),
+                      "contact_warnings": contact_warnings(plans, args.combine),
                       "mixed_basis": any(len(by_basis(group)) > 1 for group in quote_sections(plans, args.combine))},
                      ensure_ascii=False))
 

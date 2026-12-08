@@ -23,6 +23,10 @@ PLACEMENT = re.compile(r"ad\s*position|애드\s*포지션|광고\s*게재면|게
 OUTDOOR_IMAGES = re.compile(r"현장\s*사진|위치\s*(?:및\s*)?지도|설치\s*(?:사진|위치)")
 GUIDE = re.compile(r"제작\s*가이드|소재\s*(?:가이드|규격|제작)|creative\s*spec", re.I)
 MEDIA_HEADERS = {"media", "사이트", "매체", "매체명"}
+SELLER_LABELS = (
+    "제안사", "제안사명", "매체사", "매체사명", "미디어렙", "미디어렙사",
+    "렙사", "렙사명", "협력사명", "협력사", "법인명", "회사명", "상호", "대행사",
+)
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 ALIASES = {
     "유튜브": r"유튜브|you\s*tube",
@@ -41,6 +45,9 @@ DATE_TOKEN = re.compile(
 )
 DATE_SOURCE = re.compile(r"^(?:(?:캠페인|제안|집행|총광고)\s*)?기간$|^(?:견적|작성|제안)\s*일(?:자)?$")
 PURCHASE = re.compile(r"\b(?:CPV|CPC|CPM|CPI|CPE|CPT|CPP|CPA)\b", re.I)
+CONTACT_NAME = re.compile(r"^(?:(견적|제안)\s*)?담당(?:자)?(?:\s*(?:성명|명|이름))?$|^(?:작성자|성명)$")
+CONTACT_EMAIL = re.compile(r"^(?:(?:담당자|견적|제안)\s*)?(?:이메일(?:\s*주소)?|전자우편|e[ -]?mail)$", re.I)
+EMAIL_ADDRESS = re.compile(r"[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+", re.I)
 
 
 def text(value):
@@ -142,6 +149,21 @@ def matches(value, media):
     return result
 
 
+@dataclass(frozen=True)
+class Supplier:
+    name: str
+    source: str
+
+
+@dataclass(frozen=True)
+class Contact:
+    name: str = ""
+    email: str = ""
+    name_source: str = ""
+    email_source: str = ""
+    explicit: bool = False
+
+
 @dataclass
 class Line:
     media: str
@@ -156,6 +178,7 @@ class Line:
     quantity: str = ""
     specification: str = ""
     target: str = ""
+    supplier: Supplier | None = None
 
 
 @dataclass
@@ -186,6 +209,8 @@ class Plan:
     pictures: dict = field(default_factory=lambda: defaultdict(list))
     reach: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    contacts: dict = field(default_factory=dict)
+    contact_warnings: list = field(default_factory=list)
 
     @property
     def calculated_total(self):
@@ -263,13 +288,174 @@ def picture_placements(path, visible):
                         yield Picture(name, start, end, row, column, member, package.read(media))
 
 
-def merged_origin(sheet, row, column):
-    if sheet.cell(row, column).value is not None:
-        return sheet.cell(row, column).value
+def merged_cell(sheet, row, column):
+    cell = sheet.cell(row, column)
+    if cell.value is not None:
+        return cell
     for region in sheet.merged_cells.ranges:
         if region.min_row <= row <= region.max_row and region.min_col <= column <= region.max_col:
-            return sheet.cell(region.min_row, region.min_col).value
-    return None
+            return sheet.cell(region.min_row, region.min_col)
+    return cell
+
+
+def merged_origin(sheet, row, column):
+    return merged_cell(sheet, row, column).value
+
+
+def seller_name(value):
+    name = text(value)
+    if (not name or len(name) > 62 or not re.search(r"[A-Za-z가-힣]", name)
+            or re.search(r"@|https?://|[\d]{3}[-. ]\d{3,4}[-. ]\d{4}|[=:：<>]", name, re.I)
+            or PUBLIC_EXCLUSIONS.search(name)
+            or key(name) in {*SELLER_LABELS, "업체", "미정", "없음", "광고주", "매체", "매체및상품명",
+                             "담당자", "담당자명", "연락처", "이메일", "성명", "대표자"}):
+        return ""
+    return name
+
+
+def seller_identity(value):
+    return key(re.sub(r"\(\s*주\s*\)|㈜|주식회사", "", value))
+
+
+def declared_supplier(sheet, rows):
+    for row in rows:
+        for cell in sheet[row]:
+            value = text(cell.value)
+            parts = re.split("[:：]", value, maxsplit=1)
+            label = parts[0]
+            inline = parts[1] if len(parts) == 2 else ""
+            if key(label) not in SELLER_LABELS:
+                continue
+            if inline.strip():
+                name = seller_name(inline)
+                if name:
+                    yield Supplier(name, f"{sheet.title}!{cell.coordinate}")
+                continue
+            for col in range(cell.column + 1, min(cell.column + 5, sheet.max_column + 1)):
+                candidate = sheet.cell(row, col)
+                if candidate.value is None:
+                    continue
+                name = seller_name(candidate.value)
+                if name and key(name) != "광고주명":
+                    yield Supplier(name, f"{sheet.title}!{candidate.coordinate}")
+                break
+
+
+def one_supplier(candidates):
+    by_name = {}
+    for candidate in candidates:
+        identity = seller_identity(candidate.name)
+        old = by_name.get(identity)
+        if not old or len(candidate.name) > len(old.name):
+            by_name[identity] = candidate
+    return next(iter(by_name.values())) if len(by_name) == 1 else None
+
+
+def filename_supplier(path):
+    stem = Path(path).stem
+    # A company marker or a recognizable leading supplier token is required.
+    match = re.search(r"(?:\(\s*주\s*\)|㈜|주식회사\s*)\s*[가-힣A-Za-z0-9&.]+", stem)
+    if match:
+        return Supplier(match.group(0).strip(), "파일명")
+    match = re.match(r"\(([A-Za-z][A-Za-z0-9 &.-]{1,26})\)", stem)
+    if match and key(match[1]) not in {"draft", "final", "mediamix", "ppt", "xlsx", "pdf", "test"}:
+        return Supplier(match[1].strip(), "파일명")
+    match = re.match(r"([가-힣A-Za-z0-9 ]{2,36}(?:미디어|버즈|마케팅|파트너스|애드|컴퍼니))_", stem)
+    return Supplier(match[1].strip(), "파일명") if match else None
+
+
+def person_name(value):
+    value = re.sub(r"\s+(?:매니저|팀장|부장|차장|과장|대리|사원|책임|선임|님)$", "", text(value))
+    if re.fullmatch(r"[가-힣]{2,6}|[A-Za-z][A-Za-z.'’-]+(?: [A-Za-z][A-Za-z.'’-]+){1,3}", value):
+        if not CONTACT_NAME.fullmatch(value) and value not in {"광고주", "연락처", "이메일", "대표자", "회사명"}:
+            return value
+    return ""
+
+
+def contact_fields(sheet, first, last):
+    """Read labeled contacts from one quote's header, footer or cover."""
+    if first > last:
+        return []
+
+    def address(cell):
+        return f"{sheet.title}!{cell.coordinate}"
+
+    entries, labeled_emails = [], []
+    for row in sheet.iter_rows(min_row=first, max_row=last):
+        for cell in row:
+            label, sep, inline = text(cell.value).replace("：", ":").partition(":")
+            label = label.strip()
+            match = CONTACT_NAME.fullmatch(label)
+            email_label = CONTACT_EMAIL.fullmatch(label)
+            if not (match or email_label):
+                continue
+            right = next((c for c in row[cell.column:cell.column + 3] if text(c.value)), cell)
+            down = sheet.cell(cell.row + 1, cell.column) if cell.row < last else cell
+            src = cell if sep and inline.strip() else right
+            value = inline if sep and inline.strip() else src.value
+            if email_label:
+                email = EMAIL_ADDRESS.search(text(value))
+                if email:
+                    labeled_emails.append((src, email[0]))
+                elif EMAIL_ADDRESS.fullmatch(text(down.value)):
+                    labeled_emails.append((down, text(down.value)))
+                continue
+            name = person_name(value)
+            if not name:
+                src, name = down, person_name(down.value)
+            if name:
+                entries.append((src, name, bool(match.group(1))))
+    if not entries:
+        return [Contact(email=email, email_source=address(cell)) for cell, email in labeled_emails]
+    contacts = []
+    name_rows = {cell.row for cell, _, _ in entries}
+    for cell, name, explicit in entries:
+        next_name = min((other.column for other, _, _ in entries
+                         if other.row == cell.row and other.column > cell.column), default=sheet.max_column + 1)
+        paired = next(((c, value) for c, value in labeled_emails
+                       if c.row == cell.row and cell.column <= c.column < next_name), None)
+        email, email_source = (paired[1], address(paired[0])) if paired else ("", "")
+        if not email:
+            for row in range(cell.row, min(last, cell.row + 2) + 1):
+                if row != cell.row and row in name_rows:
+                    break
+                nearby = sheet.cell(row, cell.column)
+                match = EMAIL_ADDRESS.search(text(nearby.value))
+                if match:
+                    email, email_source = match[0], address(nearby)
+                    break
+        if not email and len(entries) == len(labeled_emails) == 1:
+            value_cell, email = labeled_emails[0]
+            email_source = address(value_cell)
+        contacts.append(Contact(name, email, address(cell), email_source, explicit))
+    return contacts
+
+
+def attach_contacts(plan, sheet, first, last, end, workbook):
+    suppliers = list(dict.fromkeys(line.supplier.name for line in plan.lines if line.supplier))
+    if len(suppliers) != 1 or any(not line.supplier for line in plan.lines):
+        plan.contact_warnings.append("제안사별 견적 담당자를 구분할 수 없습니다.")
+        return
+    candidates = contact_fields(sheet, 1, first - 1) + contact_fields(sheet, last + 1, end)
+    if not candidates:
+        for cover in workbook.worksheets:
+            if (cover != sheet and cover.sheet_state == "visible"
+                    and re.search(r"표지|견적서|summary|cover|서명", cover.title, re.I)):
+                other = one_supplier(declared_supplier(cover, range(1, cover.max_row + 1)))
+                if not other or seller_identity(other.name) == seller_identity(suppliers[0]):
+                    candidates.extend(contact_fields(cover, 1, cover.max_row))
+    if not candidates:
+        plan.contact_warnings.append("견적 담당자 이름과 이메일을 확인하지 못했습니다.")
+        return
+    ranked = [c for c in candidates if c.explicit] or [c for c in candidates if c.name] or candidates
+    first_contact = ranked[0]
+    selected = next((c for c in ranked if c.name == first_contact.name and c.email), first_contact)
+    if any(c.name != selected.name or (c.email and c.email != selected.email) for c in ranked):
+        plan.contact_warnings.append("견적 담당자를 한 명으로 특정할 수 없어 원본에서 첫 번째 담당자를 사용했습니다.")
+    if not selected.name or not selected.email:
+        missing = "이름" if not selected.name else "이메일"
+        plan.contact_warnings.append(f"견적 담당자 {missing}을 확인하지 못했습니다.")
+    plan.contacts[suppliers[0]] = selected
 
 
 def exact(headers, *options):
@@ -341,7 +527,7 @@ def find_total(sheet, first, last, amount, outdoor):
     return None, None
 
 
-def read_table(sheet, number, table, end):
+def read_table(sheet, number, table, end, front, path, workbook):
     header, headers, media, product, amount, outdoor = table
     last, total = find_total(sheet, header + 1, end, amount, outdoor)
     if last is None:
@@ -353,8 +539,24 @@ def read_table(sheet, number, table, end):
         evidence = " ".join(text(c.value) for row in range(1, header)
                             for c in sheet[row] if re.search(r"^모든\s*금액|^견적\s*금액", text(c.value))) + " " + evidence
     years = sheet_years(sheet, header)
-    sellers_at = exact(headers, "미디어렙", "대행사", "렙사")
-    sellers = {text(sheet.cell(r, sellers_at).value) for r in range(header + 1, last) if sellers_at}
+    sellers_at = next((column for label in SELLER_LABELS if (column := exact(headers, label))), None)
+    row_suppliers = {}
+    if sellers_at:
+        for row in range(header + 1, last):
+            cell = merged_cell(sheet, row, sellers_at)
+            name = seller_name(cell.value)
+            if name:
+                row_suppliers[row] = Supplier(name, f"{sheet.title}!{cell.coordinate}")
+    declared = one_supplier([*declared_supplier(sheet, range(1, front)),
+                             *declared_supplier(sheet, range(last + 1, end + 1))])
+    if declared is None and not row_suppliers:
+        declared = one_supplier(
+            item for other in workbook.worksheets if other != sheet and other.sheet_state == "visible"
+            and re.search(r"표지|견적서|summary|cover", other.title, re.I)
+            for item in declared_supplier(other, range(1, min(other.max_row, 20) + 1))
+        )
+    row_default = one_supplier(row_suppliers.values())
+    default = row_default if row_suppliers else declared or filename_supplier(path)
     columns = {
         "period": by_pattern(headers, r"^기간\b|^집행기간"),
         "start": by_pattern(headers, r"^시작\s*(?:일|일자)"),
@@ -401,16 +603,23 @@ def read_table(sheet, number, table, end):
                 period = f"{period} · {value('impressions')}" if period else value("impressions")
         number_text = lambda v: f"{rounded(decimal(v)):,}" if decimal(v) is not None else v
         target_cell = sheet.cell(row, columns["target"]).value if columns["target"] else None
+        supplier = row_suppliers.get(row, default)
+        if supplier and declared and seller_identity(supplier.name) == seller_identity(declared.name):
+            supplier = max((declared, supplier), key=lambda item: len(item.name))
         lines.append(Line(media=(site or item) if outdoor else channel, product=item, amount=val,
                           period=normalize_period(period, years), impressions=number_text(value("impressions")),
                           clicks=number_text(value("clicks")), views=number_text(value("views")),
                           unit_price=excel_unit(unit, unit_cell, value("purchase")),
                           location=channel if outdoor else "", quantity=value("quantity"),
-                          specification=value("spec"), target=str(target_cell) if target_cell is not None else ""))
+                          specification=value("spec"), target=str(target_cell) if target_cell is not None else "",
+                          supplier=supplier))
     if not lines:
         raise ValueError(f"파일 {number} {sheet.title} {header}행에 집행 항목이 없습니다.")
+    sellers = {supplier.name for supplier in row_suppliers.values()}
+    sellers.update(line.supplier.name for line in lines if line.supplier)
     plan = Plan(f"{number}:{sheet.title}:{header}", number, sheet.title, header, outdoor,
-                money_basis(headers[amount], evidence), sheet.cell(last, amount).coordinate, total, lines, sellers - {""})
+                money_basis(headers[amount], evidence), sheet.cell(last, amount).coordinate, total, lines, sellers)
+    attach_contacts(plan, sheet, front, last, end, workbook)
     if rounded(plan.calculated_total) != rounded(total):
         raise ValueError(f"파일 {number} {sheet.title}!{plan.total_cell} 원본 합계와 집행 내역의 합이 다릅니다.")
     for line in lines:
@@ -526,7 +735,7 @@ def read_quotes(paths, approved_notes=None):
                 tables = list(candidate_tables(sheet))
                 for i, table in enumerate(tables):
                     end = tables[i + 1][0] - 1 if i + 1 < len(tables) else sheet.max_row
-                    batch.append(read_table(sheet, number, table, end))
+                    batch.append(read_table(sheet, number, table, end, tables[0][0], path, workbook))
             if not batch:
                 raise ValueError(f"파일 {number}에서 보이는 견적 표를 찾지 못했습니다.")
             pictures = list(picture_placements(path, {s.title for s in workbook.worksheets if s.sheet_state == "visible"}))
