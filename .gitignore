@@ -1,0 +1,29 @@
+# 공개 패키지에 포함할 항목만 허용
+*
+!/.gitignore
+!/.gitattributes
+!/AGENTS.md
+!/README.md
+!/VERSION
+!/.agents/
+!/.agents/skills/
+!/.agents/skills/mix/
+!/.agents/skills/mix/SKILL.md
+!/.agents/skills/hwp-docs/
+!/.agents/skills/hwp-docs/SKILL.md
+!/도구/
+!/도구/설치.ps1
+!/도구/최신판.ps1
+!/도구/사용자설치.ps1
+!/도구/corp-ca.pem
+!/도구/표본.hwpx
+!/도구/표본.pdf
+!/도구/package.json
+!/도구/package-lock.json
+
+# 사용자 파일과 실행 환경
+/캠페인/
+/도구/node/
+/도구/.runtime/
+/도구/node_modules/
+/.codex/
