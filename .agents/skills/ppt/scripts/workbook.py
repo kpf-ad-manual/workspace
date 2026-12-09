@@ -214,6 +214,7 @@ class Plan:
     notes: list = field(default_factory=list)
     contacts: dict = field(default_factory=dict)
     contact_warnings: list = field(default_factory=list)
+    period_warnings: list = field(default_factory=list)
 
     @property
     def calculated_total(self):
@@ -740,6 +741,41 @@ def image_media(sheet, picture, media):
     return next(iter(candidates[max(candidates)])) if candidates and len(candidates[max(candidates)]) == 1 else None
 
 
+def fill_quote_year(plan, workbook, path):
+    # A labeled quotation date takes precedence over a dated supplier filename.
+    year=None
+    source=""
+    for sheet in (workbook[plan.sheet],*(s for s in workbook if s.title.casefold()=="summary")):
+        for row in sheet.iter_rows(max_row=min(25,sheet.max_row),max_col=min(24,sheet.max_column)):
+            for j,cell in enumerate(row):
+                if re.fullmatch(r"(견적서?\s*작성일|작성일자?|견적일자?)\s*[:：]?",text(cell.value)):
+                    for near in row[j+1:j+4]:
+                        m=re.match(r"(20\d{2})[-./년]",str(near.value))
+                        if m:
+                            year=int(m[1]);source=f"{sheet.title}!{near.coordinate}";break
+            if year:break
+        if year:break
+    if not year:
+        m=re.search(r"(?:^|[_ (])((?:20)?\d{6})\)?$",path.stem)
+        if m:
+            raw=m[1]
+            try:
+                issued=date.fromisoformat(("20"+raw if len(raw)==6 else raw)[:4]+"-"+raw[-4:-2]+"-"+raw[-2:])
+                year=issued.year;source=f"견적 파일명 날짜 {raw}"
+            except ValueError:pass
+    if not year:return
+    for line in plan.lines:
+        m=re.fullmatch(r"(\d{1,2})/(\d{1,2})\s*~\s*(\d{1,2})/(\d{1,2})",line.period)
+        if not m:continue
+        a,b,c,d=map(int,m.groups())
+        try:
+            start=date(year,a,b);end=date(year+int((c,d)<(a,b)),c,d)
+        except ValueError:continue
+        line.period=f"{start.isoformat()} ~ {end.isoformat()}"
+        note=f"{plan.id} · 기간에 연도가 없어 {source}의 {year}년을 적용했습니다."
+        if note not in plan.period_warnings:plan.period_warnings.append(note)
+
+
 def read_quotes(paths, approved_notes=None):
     plans = []
     unmatched = set()
@@ -761,6 +797,7 @@ def read_quotes(paths, approved_notes=None):
             pictures = list(picture_placements(path, {s.title for s in workbook.worksheets if s.sheet_state == "visible"}))
             workbook_media = {line.media for plan in batch for line in plan.lines if not plan.outdoor}
             for plan in batch:
+                fill_quote_year(plan, workbook, path)
                 attach_guides(plan, workbook)
                 media = {line.media for line in plan.lines}
                 for p in pictures:
