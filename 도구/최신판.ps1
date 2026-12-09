@@ -7,7 +7,7 @@ $runtime = Join-Path $root '도구/.runtime'
 $installedVersion = Join-Path $root 'VERSION'
 $current = [version][IO.File]::ReadAllText($installedVersion).Trim()
 $pptPaths = @(
-    '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx',
+    '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx', '.agents/skills/ppt/assets/cover.xml',
     '.agents/skills/ppt/scripts/workbook.py', '.agents/skills/ppt/scripts/proposal.py',
     '.agents/skills/ppt/scripts/export.ps1',
     '.agents/skills/kpf-ppt/SKILL.md',

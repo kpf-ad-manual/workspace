@@ -19,11 +19,11 @@ from tempfile import TemporaryDirectory
 import uuid
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from PIL import Image, ImageOps, ImageFont
+from PIL import Image, ImageOps, ImageFont, ImageDraw
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import PP_PLACEHOLDER
-from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
@@ -158,6 +158,8 @@ class Deck:
 
     def slide(self, title, kind, subtitle=""):
         slide = self.presentation.slides.add_slide(self.layout)
+        slide.background.fill.solid()
+        slide.background.fill.fore_color.rgb=rgb(WHITE)
         index = len(self.presentation.slides)
         placeholder = next(s for s in self.layout.placeholders
                            if s.placeholder_format.type == PP_PLACEHOLDER.SLIDE_NUMBER)
@@ -172,9 +174,11 @@ class Deck:
         native_number.set("id", "{" + str(uuid.uuid4()).upper() + "}")
         native_number.find(qn("a:t")).text = str(index)
         self.pages[kind].append(index)
-        if title:
-            chapter = box(slide, {"summary":"01 · 광고 매체 견적안","outdoor":"03 · 광고 매체 견적안 - 옥외","notes":"집행 유의사항"}.get(kind,"02 · 광고 매체 견적안 - 온라인"), .422, .306, 8, .30, 10, BLUE, True)
+        if title or kind=="cover":
+            label=title or "광고 매체 견적안"
+            chapter=box(slide,f"{index:02d} · {label}",.422,.306,8,.30,10,BLUE,True)
             chapter.text_frame.paragraphs[0].runs[0]._r.get_or_add_rPr().set("spc","200")
+        if title:
             box(slide, title, .422, .851, 12.262, .55, 26, DESIGN["ink"], True)
         subtitle = subtitle or getattr(self,"subtitles",{}).get(kind)
         if title and subtitle:
@@ -428,10 +432,27 @@ def protect_units(value):
     return KEEP_TOGETHER.sub(lambda m:m[0].replace(" ","\u00a0"),value)
 
 
-def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges=(), top=CONTENT_TOP, compact=False, name="quote-data"):
+def material_cell(value):
+    # Keep each phrase together and keep a slash with the following phrase.
+    if isinstance(value,dict):
+        label=value["label"]
+        parts=value["values"]
+        if not isinstance(label,str) or not isinstance(parts,list) or not parts or not all(isinstance(v,str) and v.strip() for v in parts):
+            raise ValueError("항목명과 값 목록을 확인해 주세요.")
+        return "\u00a0".join(label.split())+": "+"·".join("\u00a0".join(v.split()) for v in parts)
+    if isinstance(value,list):
+        if not value or any(not isinstance(v,str) or not v.strip() for v in value):
+            raise ValueError("소재 규격 묶음마다 표시할 문구가 필요합니다.")
+        return " /\u00a0".join("\u00a0".join(v.split()) for v in value)
+    return protect_units(" ".join(str(value).split()))
+
+
+def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges=(), top=CONTENT_TOP, compact=False, name="quote-data", measure=False, resolved_widths=None, expand=True):
     # Reserve each column's widest indivisible word before distributing spare width.
-    values=[headers,*rows]
     material="소재" in headers
+    if material:
+        rows=[[material_cell(v) for v in row] for row in rows]
+    values=[headers,*rows]
     minimum=[.17]*len(headers)
     def unit_width(word):
         return sum(advance(ch) for ch in word)*12/72
@@ -441,14 +462,26 @@ def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges
             allow_wrap = i>0 and headers[j] in {"비고","규격(사이즈·비율)","형식","길이·글자수","위치","규격","상품"}
             tokens=str(value).split() if allow_wrap and unit_width(str(value))>2.45 else [" ".join(str(value).split())]
             if material and allow_wrap:
-                tokens=str(value).split()+KEEP_TOGETHER.findall(str(value))
+                tokens=str(value).split(" ")+KEEP_TOGETHER.findall(str(value))
             if headers[j]=="담당자":tokens=str(value).splitlines()
             if headers[j]=="상품" and name=="quote-summary":tokens=str(value).split()
             minimum[j]=max(minimum[j],max((unit_width(t) for t in tokens),default=0)+.15)
     spare=WIDTH-sum(minimum)
     if spare<0:raise ValueError("원문 낱말을 수용할 열 너비가 부족합니다.")
+    if material and "길이·글자수" in headers:
+        j=headers.index("길이·글자수")
+        extra=max(unit_width(str(row[j]))+.20 for row in rows)-minimum[j]
+        allocation=min(spare,max(0,extra))
+        minimum[j]+=allocation
+        spare-=allocation
     weights=[max(.03,WIDTH*w/sum(widths)-m) for w,m in zip(widths,minimum)]
-    widths=[m+spare*w/sum(weights) for m,w in zip(minimum,weights)]
+    widths=resolved_widths or [m+spare*w/sum(weights) for m,w in zip(minimum,weights)]
+    if material and resolved_widths is None:
+        spec=headers.index("규격(사이즈·비율)")
+        notes=headers.index("비고")
+        transfer=min(.18,max(0,widths[notes]-minimum[notes]))
+        widths[spec]+=transfer
+        widths[notes]-=transfer
     summary=name=="quote-summary"
     layout=[]
     heights=[]
@@ -459,9 +492,9 @@ def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges
         cells=[]
         for v,width in zip(row,effective):
             lines=[]
-            for para in (str(v).splitlines() if headers[len(cells)]=="담당자" else [" ".join(str(v).split())]):
+            for para in (str(v).splitlines() if headers[len(cells)]=="담당자" else [str(v) if material else " ".join(str(v).split())]):
                 line=""
-                for word in para.split():
+                for word in (para.split(" ") if material else para.split()):
                     trial=(line+" "+word).strip()
                     if line and unit_width(trial)>width-.16:
                         lines.append(line);line=word
@@ -472,6 +505,17 @@ def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges
         heights.append(max(.245 if compact else .32,max(map(len,cells))*.20+.035))
     if material:
         heights=[max(h+(8/72 if i else 0),25/72) for i,h in enumerate(heights)]
+    if rows:
+        heights[1:]=[max(heights[1:])]*len(rows)
+    if expand and rows:
+        # Use the same padded single-line body reference on all table slides.
+        header=max(heights[0],1.3*.48)
+        body=heights[1:]
+        available=max(0,CONTENT_BOTTOM-.20-top-header-sum(body))
+        scale=1+min(.15,available/sum(body))
+        heights=[header,*(h*scale for h in body)]
+    if measure:
+        return widths, heights
     if sum(heights)>PAGE_H-top-.35:
         raise ValueError("표가 한 장을 넘습니다. 매체별로 나누어 주세요.")
     frame=slide.shapes.add_table(len(rows)+1,len(headers), Inches(LEFT), Inches(top),
@@ -490,8 +534,8 @@ def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges
                 cell.margin_top=cell.margin_bottom=Pt(4)
             cell.vertical_anchor=MSO_ANCHOR.MIDDLE
             cell.fill.solid()
-            shade=BLUE if i==0 else PALE if i-1 in highlights else WHITE if summary or i%2 else DESIGN["surface3"]
-            if summary and i and "총액" in str(row[1]):shade="C5D8EA"
+            shade=BLUE if i==0 else PALE if i-1 in highlights else WHITE if i%2 else DESIGN["surface3"]
+            if i and i-1 in highlights:shade="C5D8EA"
             cell.fill.fore_color.rgb=rgb(shade)
             if summary:
                 props=cell._tc.get_or_add_tcPr()
@@ -502,13 +546,15 @@ def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges
                     else:fill=OxmlElement("a:noFill")
                     line.append(fill);props.insert(0,line)
             para=cell.text_frame.paragraphs[0]
-            para.alignment=PP_ALIGN.CENTER if i==0 or (i-1 not in highlights and (headers[j] in {"구분","매체구분","기간","타겟팅"} or (headers[j]=="매체사" and (summary or "위치" in headers)) or (headers[j] in {"규격","노출"} and "위치" in headers) or (headers[j]=="매체" and "소재" in headers))) else PP_ALIGN.RIGHT if j in numeric else PP_ALIGN.LEFT
+            para.alignment=PP_ALIGN.CENTER if i==0 or (i-1 not in highlights and (headers[j] in {"구분","매체구분","기간","타게팅"} or (headers[j]=="매체사" and (summary or "위치" in headers)) or (headers[j] in {"규격","노출"} and "위치" in headers) or (headers[j]=="매체" and "소재" in headers))) else PP_ALIGN.RIGHT if j in numeric else PP_ALIGN.LEFT
+            if i-1 in highlights and j not in numeric and re.search(r"(?:^|\s)(?:소계|합계)(?:$|\s)",str(v)):
+                para.alignment=PP_ALIGN.CENTER
             cell.text_frame.word_wrap=bool(i and headers[j] in {"비고","규격(사이즈·비율)","형식","길이·글자수","위치","규격","상품"})
             para._p.get_or_add_pPr().set("eaLnBrk","0")
             para.line_spacing=Pt(14)
             para.space_before=para.space_after=Pt(0)
             run=para.add_run();run.text=(" ".join(str(v).splitlines()[0].split()) if headers[j]=="담당자" and v else " ".join(str(v).split()))
-            if "소재" in headers:run.text=protect_units(run.text)
+            if material:run.text=str(v)
             run.font.name=FONT;run.font.size=Pt(12);run.font.bold=i==0 or i-1 in highlights
             run.font.color.rgb=rgb(WHITE if i==0 else DEEP)
             run._r.get_or_add_rPr().set("lang","ko-KR");ea=OxmlElement("a:ea");ea.set("typeface",FONT);run._r.get_or_add_rPr().append(ea)
@@ -531,7 +577,7 @@ def native_table(slide, headers, widths, rows, highlights=(), numeric=(), merges
     if material:
         for i in range(2,len(values)):
             if values[i][0]!=values[i-1][0]:
-                panel(slide,LEFT,top+sum(heights[:i])-.01,WIDTH,.02,"596F82",rounded=False)
+                panel(slide,LEFT,top+sum(heights[:i])-.003,WIDTH,.006,"CAD2D9",rounded=False)
     return table
 
 
@@ -546,13 +592,17 @@ def summary_slide(deck, items, groups):
         return value
     bases={p.basis for group in groups for p in group}
     common_basis=public_basis(next(iter(bases))) if len(bases)==1 else ""
-    slide=deck.slide("견적 요약","summary","원 / "+common_basis if common_basis else "원")
-    unit_label=slide.shapes[-1]
-    unit_label.left=Inches(LEFT);unit_label.width=Inches(WIDTH)
-    unit_label.top=Inches(CONTENT_TOP-.32)
-    unit_label.text_frame.paragraphs[0].alignment=PP_ALIGN.RIGHT
+    def new_page():
+        page=deck.slide("견적 요약","summary","원 / "+common_basis if common_basis else "원")
+        unit_label=page.shapes[-1]
+        unit_label.left=Inches(LEFT);unit_label.width=Inches(WIDTH)
+        unit_label.top=Inches(CONTENT_TOP-.32)
+        unit_label.text_frame.paragraphs[0].alignment=PP_ALIGN.RIGHT
+        return page
+    slide=new_page()
     headers=["구분","매체구분","매체","상품","예산","기간","비고","매체사","담당자"]
     widths=[.55,.76,1.09,1.88,1.38,1.81,1.57,1.19,2.03]
+    single=len(groups)==1
     money=headers.index("예산")
     company=headers.index("매체사")
     rows=[];merges=[];bold=[]
@@ -577,7 +627,9 @@ def summary_slide(deck, items, groups):
                 duration=period(line.period.split(" · ")[0])
                 duration=re.sub(r"\b(?:19|20)(\d\d-\d\d-\d\d)\b",r"\1",duration).replace(" ~ ","~")
                 identity=" ".join(filter(None,(contact.name,contact.phone)))
-                rows.append(row+[line.media,line.product,f"{rounded(line.amount):,}",duration,"" if common_basis else public_basis(plan.basis),supplier,"\n".join(filter(None,(identity,contact.email)))])
+                tags=re.split(r"\s+·\s+|\s*/\s*|[;\n]",line.remark)
+                remark=" ".join(filter(None,("" if common_basis else public_basis(plan.basis)," · ".join(t.strip() for t in tags if t.strip() and not re.search("보장|위약금",t)))))
+                rows.append(row+[line.media,line.product,f"{rounded(line.amount):,}",duration,remark,supplier,"\n".join(filter(None,(identity,contact.email)))])
             merges.append((first,1,len(rows),1))
             start=first
             for end in range(first+1,len(rows)+2):
@@ -585,17 +637,30 @@ def summary_slide(deck, items, groups):
                     if rows[start-1][company]:
                         for col in range(company,len(headers)):merges.append((start,col,end-1,col))
                     start=end
-            if not outdoor and (any(p.outdoor for p in group) or len(by_basis(group))>1):total(f"{n}안 온라인 소계",sum(l.amount for _,l in entries))
+            if not outdoor and (any(p.outdoor for p in group) or len(by_basis(group))>1):total("온라인 소계" if single else f"{n}안 온라인 소계",sum(l.amount for _,l in entries))
         for basis,subset in by_basis(group).items():
-            label=" · ".join(filter(None,(f"{n}안 "+("총액" if len(subset)==len(group) else "소계"),"" if common_basis else public_basis(basis))))
+            label=" · ".join(filter(None,("소계" if single else f"{n}안 "+("총액" if len(subset)==len(group) else "소계"),"" if common_basis else public_basis(basis))))
             total(label,sum(p.source_total for p in subset))
         merges.append((option_start,0,len(rows),0))
-    native_table(slide,headers,widths,rows,bold,[money],merges,name="quote-summary")
+    active=[i for i,title in enumerate(headers) if not (single and i==0 or title=="비고" and not any(row[i] for row in rows))]
+    projected=[(r,active.index(c),end,active.index(last)) for r,c,end,last in merges if c in active and last in active]
+    native_table(slide,[headers[i] for i in active],[widths[i] for i in active],[[row[i] for i in active] for row in rows],bold,[active.index(money)],projected,name="quote-summary")
     return slide
 
 
+def target_label(value):
+    code=value.strip().upper()
+    if code=="NON":
+        return "논타게팅"
+    match=re.fullmatch(r"(MF|M|F)([0-9]{2})([0-9]{2})",code)
+    if match and int(match[2])<=int(match[3]):
+        gender={"MF":"남녀","M":"남성","F":"여성"}[match[1]]
+        return f"{gender} {int(match[2])}세~{int(match[3])}세"
+    return value
+
+
 def online_details(deck, groups, summary):
-    columns=[("구분",60),("매체사",105),("매체",125),("상품",195),("타겟팅",122),("기간",202),("노출(예상)",117),("클릭(예상)",117),("조회(예상)",117),("예상 도달",110),("단가",92),("금액(원)",134)]
+    columns=[("구분",60),("매체사",105),("매체",125),("상품",195),("타게팅",122),("기간",202),("노출(예상)",117),("클릭(예상)",117),("조회(예상)",117),("예상 도달",110),("단가",92),("금액(원)",134)]
     ranges = set()
     for group in groups:
         for plan in group:
@@ -617,15 +682,22 @@ def online_details(deck, groups, summary):
                 if len(hits) == 1:
                     a,b,c,d,e,f = hits[0]
                     period = f"{a}-{b:02}-{c:02} ~ {d}-{e:02}-{f:02}"
-            rows.append(([f"{index}안",supplier_of(line),line.media,line.product,"논타겟팅" if line.target.strip().upper()=="NON" else line.target,period,
+            rows.append(([f"{index}안",supplier_of(line),line.media,line.product,target_label(line.target),period,
                           line.impressions,line.clicks,line.views,line.reach_count,line.unit_price,f"{rounded(line.amount):,}"],False))
-        rows.append(([f"{index}안 온라인 소계"]+[""]*10+[f"{rounded(sum(l.amount for l in lines)):,}"],True))
+        subtotal=[""]*len(columns)
+        subtotal[1 if len(groups)==1 else 0]="소계" if len(groups)==1 else f"{index}안 온라인 소계"
+        for j in (6,7,8):
+            values=[r[j].strip().replace(",","") for r,_ in rows if r[j].strip() and r[j].strip() not in ("-","—")]
+            if values and all(re.fullmatch(r"[0-9]+",v) for v in values):
+                subtotal[j]=f"{sum(map(int,values)):,}"
+        subtotal[-1]=f"{rounded(sum(l.amount for l in lines)):,}"
+        rows.append((subtotal,True))
         blocks.append(rows)
     batches = [sum(blocks, [])] if sum(map(len, blocks)) <= 10 else blocks
     for rows in batches:
         if not rows:
             continue
-        active = [i for i in range(len(columns)) if i not in (5,10) and any(row[i] for row,_ in rows)]
+        active = [i for i in range(len(columns)) if (i!=0 or len(groups)>1) and i not in (5,10) and any(row[i] for row,_ in rows)]
         slide=deck.slide("온라인 매체 구성 및 예상 성과","detail")
         merges=[]
         for col in (0,1):
@@ -636,7 +708,7 @@ def online_details(deck, groups, summary):
                     if not rows[first][1]:merges.append((first+1,active.index(col),i,active.index(col)))
                     first=i
         for i,(_,bold) in enumerate(rows,1):
-            if bold:merges.append((i,0,i,len(active)-2))
+            if bold:merges.append((i,0,i,next(j for j,col in enumerate(active) if col>=6)-1))
         native_table(slide,[columns[i][0] for i in active],[columns[i][1] for i in active],[[r[i] for i in active] for r,_ in rows],[i for i,(_,bold) in enumerate(rows) if bold],[j for j,i in enumerate(active) if i>=6],merges)
 
 
@@ -650,6 +722,28 @@ def reviewed_images(plan, picture, brief):
     key = f"{plan.source}:{picture.sheet}!{picture.start}:{picture.member}"
     record = brief.get("image_review", {}).get(key, {})
     crops = record.get("crops", [])
+    region = record.get("highlight")
+    if region:
+        x,y,r,b = region
+        if not (0 <= x < r <= 1 and 0 <= y < b <= 1):
+            raise ValueError("게재 위치 표시 범위를 확인해 주세요.")
+        with Image.open(BytesIO(picture.data)) as original:
+            screen=original.convert("RGB")
+            bounds=tuple(round(v*size) for v,size in zip(region,(screen.width,screen.height)*2))
+            detail=screen.crop(bounds)
+            ImageDraw.Draw(screen).rectangle(bounds,outline="#DE302C",width=max(3,round(screen.width/225)))
+            window=record.get("overview_crop",(0,0,1,1))
+            left,top,right,bottom=window
+            if not (0<=left<=x<r<=right<=1 and 0<=top<=y<b<=bottom<=1):
+                raise ValueError("전체 캡처 자르기 범위에 광고 영역이 들어가야 합니다.")
+            screen=screen.crop(tuple(round(v*size) for v,size in zip(window,screen.size*2)))
+            end_point=((r-left)/(right-left),((y+b)/2-top)/(bottom-top))
+            images=[]
+            for bitmap,caption in ((screen,"전체 화면"),(detail,"광고 영역 확대")):
+                out=BytesIO()
+                bitmap.save(out,"PNG")
+                images.append(replace(picture,data=out.getvalue(),caption=caption,callout=end_point if bitmap is screen else None,native_detail=bitmap is detail,source_screen_width=max(original.width,record.get("review_width",0))))
+        return images,record.get("device","")
     if not crops:
         return [picture], record.get("device", "")
     images = []
@@ -661,6 +755,9 @@ def reviewed_images(plan, picture, brief):
             im.crop((round(x*im.width),round(y*im.height),round(r*im.width),round(b*im.height))).save(out, "PNG")
             images.append(replace(picture,data=out.getvalue()))
     return images, record.get("device", "")
+
+
+GALLERY_REVIEW_WIDTH=1806
 
 
 def gallery(deck, plans, groups, brief):
@@ -681,6 +778,8 @@ def gallery(deck, plans, groups, brief):
                 seen.add(key)
                 options = "/".join(f"{n}안" for n,g in enumerate(groups,1)
                                    if any(any(p.data == pic.data for p in q.pictures.get(media,[])) for q in g))
+                record=brief.get("image_review",{}).get(f"{plan.source}:{pic.sheet}!{pic.start}:{pic.member}",{})
+                pic=replace(pic,display_order=record.get("order",0))
                 images,device = reviewed_images(plan,pic,brief)
                 with Image.open(BytesIO(pic.data)) as im:
                     portrait = im.height > im.width
@@ -688,48 +787,129 @@ def gallery(deck, plans, groups, brief):
     by_media=defaultdict(list)
     for portrait,entries in sets.items():
         for media,label,pic in entries:
-            position=brief.get("placement_titles",{}).get(f"{pic.sheet}!{pic.start}","")
+            titles=brief.get("placement_titles",{})
+            anchor=f"{pic.sheet}!{pic.start}"
+            position=pic.caption or titles.get(f"{anchor}:{pic.member}",titles.get(anchor,""))
+            siblings={p.member for plan in plans for p in plan.pictures.get(media,[]) if (p.sheet,p.start)==(pic.sheet,pic.start)}
+            if not position and len(siblings)>1:
+                position=f"예시 {pic.member}"
             by_media[media].append((portrait,position,(label.split(" · ")[-1] if label.split(" · ")[-1] in ("모바일","PC") else ""),pic))
     media_list=list(dict.fromkeys(l.media for g in groups for p in g for l in p.lines if l.media in by_media))
     for start in range(0,len(media_list),2):
         slide=deck.slide("게재 예시","placement")
-        for n,media in enumerate(media_list[start:start+2]):
-            x=LEFT+n*(WIDTH+.24)/2
-            group_w=(WIDTH-.24)/2
-            if all(len(by_media[m])==1 for m in media_list[start:start+2]):
-                # One placement per medium needs only one image/caption column.
-                natural=[]
-                for m in media_list[start:start+2]:
-                    _,pos,device,pic=by_media[m][0]
-                    product=pos or next((l.product for g in groups for p in g for l in p.lines if l.media==m),"")
-                    label=" · ".join(filter(None,(device,product)))
-                    with Image.open(BytesIO(pic.data)) as im:
-                        natural.append(min(group_w,max(3.65*im.width/im.height,text_width(label,12)+.10)+.28))
-                x=LEFT+(WIDTH-sum(natural)-.42*(len(natural)-1))/2+sum(natural[:n])+n*.42
-                group_w=natural[n]
-            if n==0:panel(slide,x-.10,1.51,group_w+.18,5.04)
-            x+=.12 if n==0 else 0
-            group_w-=.15
-            box(slide,media,x,1.66,group_w,.36,18,BLUE,True)
-            entries=by_media[media]
-            gap=.15
-            labels=[" · ".join(filter(None,(device,pos or next((l.product for g in groups for p in g for l in p.lines if l.media==media),"")))) for _,pos,device,_ in entries]
-            floors=[text_width(label,12)+.10 for label in labels]
-            spare=group_w-sum(floors)-gap*(len(entries)-1)
-            if spare<0:raise ValueError("게재 화면 캡션을 한 줄에 넣을 공간이 부족합니다.")
-            weights=[1 if portrait else 2 for portrait,_,_,_ in entries]
-            for entry,label,width,weight in zip(entries,labels,floors,weights):
-                pic=entry[-1];w=width+spare*weight/sum(weights)
+        media_on_page=media_list[start:start+2]
+        gap=.15
+        half_w=(WIDTH-40*PAGE_W/GALLERY_REVIEW_WIDTH)/2
+        group_w=half_w if len(media_on_page)==2 else WIDTH
+        layouts=[]
+        height_limits=[3.65]
+        for media in media_on_page:
+            entries=sorted(by_media[media],key=lambda entry:entry[-1].display_order)
+            items=[]
+            for _,position,device,pic in entries:
+                product=position or next((l.product for g in groups for p in g for l in p.lines if l.media==media),"")
+                label=" · ".join(filter(None,(device,product)))
                 with Image.open(BytesIO(pic.data)) as im:
-                    h=min(3.65,w*im.height/im.width);iw=h*im.width/im.height
-                y=CONTENT_TOP+.4
-                image(slide,pic,x,y,iw,h)
-                box(slide,label,x,y+h+.09,w,.33,12,DEEP,True)
-                x+=w+gap
+                    ratio=im.width/im.height
+                    native_h=im.height*PAGE_W/max(GALLERY_REVIEW_WIDTH,pic.source_screen_width)
+                if not pic.native_detail:
+                    height_limits.append(native_h)
+                items.append((pic,label,ratio,native_h))
+            gaps=sum(.45 if item[0].callout else gap for item in items[:-1])
+            height_limits.append((group_w-.26-gaps)/sum(item[2] for item in items))
+            layouts.append((media,items,gaps))
+        h=min(height_limits)
+        style=brief.get("gallery_style","B")
+        pixel=PAGE_W/GALLERY_REVIEW_WIDTH
+        y=1.51+.53+19*pixel if style=="B" else CONTENT_TOP+.18
+        for n,(media,items,gaps) in enumerate(layouts):
+            sizes=[min(h,native_h)*ratio for _,_,ratio,native_h in items]
+            hidden_details=set()
+            for i in range(1,len(items)):
+                overview,detail=items[i-1][0],items[i][0]
+                if not overview.callout or not detail.native_detail:
+                    continue
+                with Image.open(BytesIO(overview.data)) as screen, Image.open(BytesIO(detail.data)) as crop:
+                    region_w=sizes[i-1]*crop.width/screen.width
+                if sizes[i]<1.5*region_w:
+                    hidden_details.add(i)
+            items=[item for i,item in enumerate(items) if i not in hidden_details]
+            sizes=[w for i,w in enumerate(sizes) if i not in hidden_details]
+            overview_only=bool(hidden_details) and len(items)==1
+            row_w=sum(sizes)+gap*(len(items)-1)
+            compact=overview_only and len(layouts)==1
+            card_w=row_w+.26 if compact or len(layouts)==1 else group_w
+            if compact:
+                marker=brief.get("callout_labels",{}).get(media,media)
+                card_w=max(half_w,card_w,.26+sizes[0]*items[0][0].callout[0]+10*pixel+text_width(marker,14)+.3)
+            card_h=y+h+.59-1.51
+            card_top=1.51
+            x=LEFT if n==0 else LEFT+WIDTH-card_w
+            if style=="A":
+                card=panel(slide,x,card_top,card_w,card_h)
+                card.adjustments[0]=.055/min(card_w,card_h)
+                card.fill.background()
+                card.line.color.rgb=rgb("D4D9DD")
+                card.line.width=Pt(PAGE_W*72/GALLERY_REVIEW_WIDTH)
+            elif style=="B":
+                card=panel(slide,x,card_top+.53,card_w,PAGE_W/GALLERY_REVIEW_WIDTH,BLUE,rounded=False)
+            elif style=="C":
+                card=panel(slide,x,card_top+.08,card_w,.44,"F2F3F4",rounded=False)
+            else:
+                raise ValueError("게재 예시 시안은 A, B, C 중에서 선택해 주세요.")
+            card.name="gallery-card-compact" if compact else "gallery-card"
+            heading=box(slide,media,x+.13,card_top+.16,card_w-.26,.36,18,BLUE,True)
+            heading.text_frame.margin_left=0
+            x+=.13
+            image_gap=(card_w-.26-sum(sizes))/(len(items)-1) if len(items)>1 else 0
+            callout=None
+            for (pic,label,ratio,native_h),w in zip(items,sizes):
+                display_h=min(h,native_h)
+                top=y+card_top-1.51+(h-display_h)/2
+                image(slide,pic,x,top,w,display_h)
+                shot=slide.shapes[-1]
+                shot.name="gallery-capture"
+                shot.line.color.rgb=rgb("D4D9DD")
+                shot.line.width=Pt(PAGE_W*72/GALLERY_REVIEW_WIDTH)
+                if pic.callout:
+                    callout=(x+w*pic.callout[0],top+display_h*pic.callout[1])
+                if pic.native_detail and callout:
+                    line=slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT,Inches(callout[0]),Inches(callout[1]),Inches(x),Inches(top+display_h/2))
+                    line.line.width=Pt(.8)
+                    line.line.color.rgb=rgb("B94340")
+                if overview_only:
+                    marker=brief.get("callout_labels",{}).get(media,media)
+                    mx,my=callout
+                    marker_box=box(slide,marker,mx+10*pixel,my-.17,text_width(marker,14)+.3,.34,14,DEEP,True)
+                    marker_box.text_frame.margin_left=0
+                    device=items[0][1].partition(" · ")[0]
+                    label=f"{device} · 메인 화면 {marker}"
+                caption=box(slide,label,x,top+display_h+.04,w,.48,12,DEEP,True,center=False)
+                caption.text_frame.margin_left=0
+                x+=w+image_gap
 
 
 def media_guides(deck, plans, brief):
     pages=brief.get("material_pages",[])
+    headers=["매체","상품","소재","규격(사이즈·비율)","형식","용량","길이·글자수","비고"]
+    widths=[1.05,1.14,1.2,1.55,1.48,.72,1.35,4.31]
+    if not pages:
+        grouped=defaultdict(list)
+        for plan in plans:
+            for row in plan.material_rows:
+                if row not in grouped[row[0]]:
+                    grouped[row[0]].append(row)
+        chunk=[]
+        for records in grouped.values():
+            for row in records:
+                trial=[*chunk,row]
+                _,height=native_table(None,headers,widths,trial,compact=True,measure=True)
+                if chunk and sum(height)>PAGE_H-CONTENT_TOP-.35:
+                    pages.append(chunk)
+                    chunk=[]
+                chunk.append(row)
+        if chunk:
+            pages.append(chunk)
     if not pages and any(p.guides for p in plans):
         raise ValueError("원본 제작가이드를 소재별로 정리해 브리프의 material_pages에 넣어 주세요.")
     for rows in pages:
@@ -742,8 +922,7 @@ def media_guides(deck, plans, brief):
                 if end==len(rows) or rows[end][:col+1]!=rows[start][:col+1]:
                     merges.append((start+1,col,end,col));start=end
         slide=deck.slide("소재 규격","guide")
-        native_table(slide,["매체","상품","소재","규격(사이즈·비율)","형식","용량","길이·글자수","비고"],
-                     [1.05,1.14,1.2,1.55,1.48,.72,1.35,4.31],rows,merges=merges,compact=True)
+        native_table(slide,headers,widths,rows,merges=merges,compact=True)
 
 
 def outdoor_details(deck, plans, groups, brief):
@@ -769,7 +948,7 @@ def outdoor_details(deck, plans, groups, brief):
     weights=[1,1.45,2.15,2.04,1.40,2.3,1.35,.65,1.78]
     scale=WIDTH/sum(weights[i] for i in ids)
     slide=deck.slide("옥외 매체","outdoor")
-    native_table(slide,[columns[i][0] for i in ids],[weights[i] for i in ids],[[c[i] for i in ids] for c,_ in rows],numeric=[j for j,i in enumerate(ids) if i>=6])
+    native_table(slide,[columns[i][0] for i in ids],[weights[i] for i in ids],[[c[i] for i in ids] for c,_ in rows],numeric=[j for j,i in enumerate(ids) if i>=6],expand=not photos)
     photos = unique_pictures(photos)
     if photos:
         top = last_y(slide) + .17
@@ -857,17 +1036,60 @@ def totals_slide(deck, groups):
             y += height
 
 
+def presentation_copy(plans, brief):
+    """Keep source values for verification and apply reviewed copy to display lines."""
+    copied=[]
+    conditions=[]
+    for plan in plans:
+        rows=[]
+        edits=brief.get("line_copy",{}).get(plan.id,{})
+        for index,line in enumerate(plan.lines,1):
+            edit=edits.get(str(index),{})
+            terms=line.remark.splitlines()
+            placements=[v.partition(":")[2].strip() for v in terms if re.match(r"^(?:광고형식|노출지면)\s*:",v)]
+            terms=[v for v in terms if not re.match(r"^(?:광고형식|노출지면)\s*:",v)]
+            product=edit.get("product") or " · ".join(dict.fromkeys([line.product,*filter(None,placements)]))
+            if terms:
+                paragraphs=edit.get("conditions") or terms
+                conditions.append((line.media,paragraphs))
+            tag=edit.get("tag","집행 조건 참조") if terms else ""
+            rows.append(replace(line,product=product,target=edit.get("target",line.target),remark=tag))
+        copied.append(replace(plan,lines=rows))
+    return copied,conditions
+
+
+def condition_pages(deck, conditions):
+    page=None
+    y=CONTENT_BOTTOM
+    for media,paragraphs in conditions:
+        for i,paragraph in enumerate(paragraphs):
+            h=max(.32,len(wrap(paragraph,WIDTH-2.25,14))*.25+.08)
+            if page is None or y+h>CONTENT_BOTTOM:
+                page=deck.slide("집행 조건 및 유의사항","notes")
+                y=CONTENT_TOP
+                first=True
+            else:
+                first=i==0
+            if first:
+                box(page,media,LEFT,y,1.77,.36,15,BLUE,True)
+            box(page,paragraph,LEFT+1.85,y,WIDTH-1.85,h,14,DEEP,bold="위약금" in paragraph)
+            y+=h
+        y+=.24
+
+
 def build_deck(plans, brief, combine):
     deck = Deck()
     items = cover_and_brief(deck, brief, plans)
+    plans,conditions=presentation_copy(plans,brief)
     groups = quote_sections(plans, combine)
     deck.subtitles = dict(summary="온라인·옥외 매체별 집행 기간과 제안 금액",detail="매체별 예상 노출·클릭·조회",
                           placement="",guide="매체별 영상·이미지·문구 제작 요건",
                           outdoor="",total="안별 견적 금액과 제안사 담당자 연락처")
     summary = summary_slide(deck, items, groups)
     online_details(deck, groups, summary)
-    gallery(deck, plans, groups, brief)
+    condition_pages(deck,conditions)
     media_guides(deck, plans, brief)
+    gallery(deck, plans, groups, brief)
     outdoor_details(deck, plans, groups, brief)
     notes=list(dict.fromkeys(note for plan in plans for note in plan.notes))
     if notes:
@@ -932,11 +1154,42 @@ def lint(path, deck, plans):
         raise ValueError("집행 내역이나 총괄 견적 장표가 없습니다.")
 
 
+def verify_gallery(page, slide):
+    import pymupdf
+    cards=[shape for shape in slide.shapes if shape.name in {"gallery-card","gallery-card-compact"}]
+    if not cards:
+        return
+    scale=GALLERY_REVIEW_WIDTH/page.rect.width
+    draws=[item["rect"] for item in page.get_drawings()]
+    images=[pymupdf.Rect(item["bbox"]) for item in page.get_image_info()]
+    def rendered(shape,rects):
+        target=pymupdf.Rect(shape.left/12700,shape.top/12700,(shape.left+shape.width)/12700,(shape.top+shape.height)/12700)
+        for rect in rects:
+            if max(abs(a-b) for a,b in zip(rect,target))<.6:
+                return rect
+        raise ValueError(f"{page.number+1}쪽 PDF에서 게재 예시 개체의 위치를 확인할 수 없습니다.")
+    edges=[rendered(shape,draws) for shape in cards]
+    if cards[0].name=="gallery-card-compact":
+        if abs(edges[0].x0-LEFT*72)>.6 or min(abs(edges[0].y0-t*72) for t in (1.51,2.04,1.59))>.6:
+            raise ValueError("단독 화면 카드가 왼쪽 카드 시작점에 맞지 않습니다.")
+    elif len(edges)==2 and (abs(edges[0].width-edges[1].width)*scale>2 or abs((edges[1].x0-edges[0].x1)*scale-40)>2):
+        raise ValueError("두 카드의 폭 또는 간격을 확인해 주세요.")
+    elif abs(edges[0].x0-LEFT*72)>.6 or (len(edges)>1 and abs(edges[-1].x1-(LEFT+WIDTH)*72)>.6):
+        raise ValueError("게재 예시 카드가 본문 경계에 맞지 않습니다.")
+    for shape in slide.shapes:
+        if shape.name=="gallery-capture":
+            rect=rendered(shape,images)
+            w,h=shape.image.size
+            if rect.width*scale>w+1 or rect.height*scale>h+1:
+                raise ValueError("PDF에서 게재 예시 캡처가 원본보다 크게 표시됐습니다.")
+
+
 def verify_rendered_words(pptx, pdf):
     """Compare each source line with the actual PDF text inside its table column."""
     import pymupdf
     with pymupdf.open(pdf) as document:
         for page, slide in zip(document, Presentation(pptx).slides):
+            verify_gallery(page,slide)
             for frame in slide.shapes:
                 if not frame.has_table:continue
                 table=frame.table
@@ -955,11 +1208,17 @@ def verify_rendered_words(pptx, pdf):
                         bottom=top+sum(table.rows[k].height for k in range(i,i+cell.span_height))/12700
                         rect=pymupdf.Rect(x-1,top-2,end+1,bottom+2)
                         lines=page.get_text("text",clip=rect).splitlines()
+                        if i and any(colcell.text=="소재" for colcell in table.rows[0].cells):
+                            if any(line.rstrip().endswith(("·","/")) for line in lines) or re.search(r"\s·|·\s",cell.text):
+                                raise ValueError(f"{page.number+1}쪽 {i+1}행 {j+1}열의 구분자 위치를 확인해 주세요.")
                         if i==0:
                             words=page.get_text("words",clip=rect)
                             if not words or abs(min(w[0] for w in words)+max(w[2] for w in words)-x-end)>4:
                                 raise ValueError(f"{page.number+1}쪽 {j+1}열 머리글의 PDF 중심 위치가 어긋났습니다.")
                         rendered=["".join(t.split()) for t in lines]
+                        for phrase in cell.text.split(" "):
+                            if "\u00a0" in phrase and not any("".join(phrase.split()) in line for line in rendered):
+                                raise ValueError(f"{page.number+1}쪽 {i+1}행 {j+1}열 PDF에서 묶음이 갈라졌습니다: {phrase}")
                         for group in KEEP_TOGETHER.findall(cell.text):
                             if not any("".join(group.split()) in line for line in rendered):
                                 raise ValueError(f"{page.number+1}쪽 {i+1}행 {j+1}열에서 단위 또는 형식명이 갈라졌습니다.")
@@ -1028,9 +1287,10 @@ def main():
     if any(p.suffix.lower() != ".xlsx" for p in args.input):
         raise ValueError("견적을 XLSX로 저장해 입력해 주세요.")
     brief = json.loads(args.brief.read_text(encoding="utf-8-sig")) if args.brief else {}
-    plans, unmatched = read_quotes(args.input, brief.get("approved_notes"))
+    plans, unmatched = read_quotes(args.input, brief.get("approved_notes"),brief.get("image_review"))
     if args.mode == "inspect":
         print(json.dumps({"plans": [quote_json(p) for p in plans], "unmatched_images": len(unmatched),
+                          "unmatched_image_cells":sorted(unmatched),"excluded_notes":[n for p in plans for n in p.excluded_notes],
                           "basis_warnings": basis_warnings(plans), "supplier_warnings": supplier_warnings(plans),
                           "contact_warnings": contact_warnings(plans)},
                          ensure_ascii=False))
@@ -1083,7 +1343,8 @@ def main():
                 file.unlink()
             raise
     print(json.dumps({"pages": deck.pages, "plans": [quote_json(p) for p in plans],
-                      "unmatched_images": len(unmatched), "basis_warnings": basis_warnings(plans),
+                      "unmatched_images": len(unmatched), "unmatched_image_cells":sorted(unmatched),
+                      "excluded_notes":[n for p in plans for n in p.excluded_notes],"basis_warnings": basis_warnings(plans),
                       "supplier_warnings": supplier_warnings(plans),
                       "contact_warnings": contact_warnings(plans, args.combine),
                       "mixed_basis": any(len(by_basis(group)) > 1 for group in quote_sections(plans, args.combine))},

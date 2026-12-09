@@ -1,7 +1,7 @@
 """Read quote plans and native Excel drawing placements without opening Excel."""
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -182,6 +182,7 @@ class Line:
     specification: str = ""
     target: str = ""
     supplier: Supplier | None = None
+    remark: str = ""
 
 
 @dataclass
@@ -193,6 +194,11 @@ class Picture:
     column: int
     member: int
     data: bytes
+    caption: str = ""
+    display_order: int = 0
+    callout: tuple | None = None
+    native_detail: bool = False
+    source_screen_width: int = 0
 
 
 @dataclass
@@ -215,6 +221,8 @@ class Plan:
     contacts: dict = field(default_factory=dict)
     contact_warnings: list = field(default_factory=list)
     period_warnings: list = field(default_factory=list)
+    excluded_notes: list = field(default_factory=list)
+    material_rows: list = field(default_factory=list)
 
     @property
     def calculated_total(self):
@@ -266,6 +274,7 @@ def picture_placements(path, visible):
             if not part:
                 continue
             sheet_links_here = relationships(package, part)
+            members = defaultdict(int)
             for pointer in ET.fromstring(package.read(part)).findall("./{*}drawing"):
                 drawing = sheet_links_here.get(pointer.get(REL + "id"))
                 if not drawing or not drawing.startswith("xl/drawings/"):
@@ -282,14 +291,15 @@ def picture_placements(path, visible):
                     end = start if last is None else (
                         f"{get_column_letter(int(last.findtext('{*}col')) + 1)}{int(last.findtext('{*}row')) + 1}"
                     )
-                    for member, picture in enumerate(anchor.findall(".//{*}pic"), 1):
+                    for picture in anchor.findall(".//{*}pic"):
+                        members[start] += 1
                         blip = picture.find(".//{*}blip")
                         media = links.get(blip.get(REL + "embed")) if blip is not None else None
                         if not media or not media.startswith("xl/media/") or Path(media).suffix.lower() not in IMAGE_EXTENSIONS:
                             continue
                         if package.getinfo(media).file_size > 24 * 1024 * 1024:
                             raise ValueError("24MB를 넘는 견적 이미지는 확인이 필요합니다.")
-                        yield Picture(name, start, end, row, column, member, package.read(media))
+                        yield Picture(name, start, end, row, column, members[start], package.read(media))
 
 
 def merged_cell(sheet, row, column):
@@ -391,7 +401,7 @@ def contact_fields(sheet, first, last):
             label = label.strip()
             match = CONTACT_NAME.fullmatch(label)
             email_label = CONTACT_EMAIL.fullmatch(label)
-            phone_label = re.fullmatch(r"(?:담당자\s*)?(?:컨택포인트|연락처|전화(?:번호)?|휴대폰|TEL)", label, re.I)
+            phone_label = re.fullmatch(r"(?:담당자\s*)?(?:컨택포인트|연락처|전화(?:번호)?|휴대폰|TEL)(?:\s*\(\s*(?:H\.?P\.?|휴대폰|직통)\s*\))?", label, re.I)
             if not (match or email_label or phone_label):
                 continue
             right = next((c for c in row[cell.column:cell.column + 3] if text(c.value)), cell)
@@ -589,6 +599,8 @@ def read_table(sheet, number, table, end, front, path, workbook):
         "spec": by_pattern(headers, r"^매체\s*규격"),
     }
     lines = []
+    note_cells = []
+    note_col = exact(headers,"비고") or next((c.column for c in sheet[max(1,header-1)] if key(c.value)=="비고"),None)
     for row in range(header + 1, last):
         item = text(sheet.cell(row, product).value)
         channel = text(merged_origin(sheet, row, media))
@@ -634,6 +646,8 @@ def read_table(sheet, number, table, end, front, path, workbook):
                           location=channel if outdoor else "", quantity=value("quantity"),
                           specification=specification, target=str(target_cell) if target_cell is not None else "",
                           supplier=supplier))
+        if note_col:
+            note_cells.append((lines[-1],sheet.cell(row,note_col)))
     if not lines:
         raise ValueError(f"파일 {number} {sheet.title} {header}행에 집행 항목이 없습니다.")
     sellers = {supplier.name for supplier in row_suppliers.values()}
@@ -641,6 +655,21 @@ def read_table(sheet, number, table, end, front, path, workbook):
     plan = Plan(f"{number}:{sheet.title}:{header}", number, sheet.title, header, outdoor,
                 money_basis(headers[amount], evidence), sheet.cell(last, amount).coordinate, total, lines, sellers)
     attach_contacts(plan, sheet, front, last, end, workbook)
+    # Column-oriented supplier forms put the public execution terms in each quote row.
+    media_names={line.media for line in lines}
+    if any(column_media_header(row,media_names) for ws in workbook if ws.sheet_state=="visible" and PLACEMENT.search(ws.title)
+           for row in ws.iter_rows(max_row=min(ws.max_row,header+1))):
+        for line,cell in note_cells:
+            kept=[]
+            for part in str(cell.value or "").splitlines():
+                part=part.strip(" *\t")
+                if not part:
+                    continue
+                if not plan.safe(part) or EMAIL_ADDRESS.search(part):
+                    plan.excluded_notes.append(f"{sheet.title}!{cell.coordinate}: {part}")
+                else:
+                    kept.append(part)
+            line.remark="\n".join(kept)
     if rounded(plan.calculated_total) != rounded(total):
         raise ValueError(f"파일 {number} {sheet.title}!{plan.total_cell} 원본 합계와 집행 내역의 합이 다릅니다.")
     for line in lines:
@@ -678,6 +707,7 @@ def attach_guides(plan, workbook):
     for sheet in workbook.worksheets:
         if sheet.sheet_state != "visible" or not GUIDE.search(sheet.title):
             continue
+        attach_column_guides(plan, sheet, media)
         headers = {}
         media_column = None
         for index, row in enumerate(sheet, 1):
@@ -731,7 +761,61 @@ def attach_guides(plan, workbook):
                 plan.guide_sources[name].append(f"{sheet.title}!{index}")
 
 
+def attach_column_guides(plan, sheet, media):
+    """Read media across columns, including merged headings spanning placements."""
+    for row in sheet.iter_rows():
+        marker = next((c for c in row if key(c.value) in {"기타상세","제작상세","상세규격"}), None)
+        if marker is None:
+            continue
+        for cell in row[marker.column:]:
+            if not cell.value:
+                continue
+            for index in range(cell.row-1,0,-1):
+                label = text(merged_origin(sheet,index,cell.column))
+                found = {m for m in matches(label,media) if key(label)==key(m) or
+                         any(re.fullmatch(alias,label,re.I) and re.search(alias,m,re.I) for alias in ALIASES.values())}
+                if len(found)==1:
+                    break
+            else:
+                continue
+            name = next(iter(found))
+            placement = text(sheet.cell(index+1,cell.column).value) if index+1<cell.row else ""
+            if placement == "-":
+                placement = ""
+            products = {line.product for line in plan.lines if line.media==name}
+            product = next(iter(products)) if len(products)==1 else ""
+            fields = [name,product,placement or "공통","","","","",""]
+            for raw in guide_content(cell.value,plan.safe).splitlines():
+                if re.fullmatch(r"\[.+\]",raw):
+                    continue
+                label, sep, value = raw.partition(":")
+                if sep and re.search("해상도|^비율$",label): dest=3
+                elif sep and "파일 형식" in label: dest=4
+                elif sep and "파일 크기" in label: dest=5
+                elif sep and re.search("문구|제목|해시태그",label): dest=6
+                elif re.fullmatch(r"\d+\s*[*×x]\s*\d+\s*px",raw,re.I): dest=3
+                elif re.fullmatch(r"\d+\s*(?:kb|mb|gb)\s*이하",raw,re.I): dest=5
+                elif re.fullmatch(r"(?:jpe?g|png|gif|webp)(?:\s*,\s*(?:jpe?g|png|gif|webp))*",raw,re.I): dest=4
+                else: dest=7
+                part = value.strip() if sep and dest in (3,4) else raw
+                fields[dest] = " ".join(filter(None,(fields[dest],part)))
+            if fields not in plan.material_rows and any(fields[3:]):
+                plan.material_rows.append(fields)
+                plan.guide_sources[name].append(f"{sheet.title}!{cell.coordinate}")
+
+
+def column_media_header(row, media):
+    return any(key(c.value) in MEDIA_HEADERS for c in row[:3]) and any(matches(text(c.value),media) for c in row[3:])
+
+
 def image_media(sheet, picture, media):
+    for row in range(picture.row, 0, -1):
+        if any(key(sheet.cell(row,c).value) in MEDIA_HEADERS for c in range(1,min(3,sheet.max_column)+1)):
+            if column_media_header(sheet[row],media):
+                label = text(merged_origin(sheet,row,picture.column))
+                found = matches(label,media)
+                return next(iter(found)) if len(found)==1 else None
+            break
     candidates = {}
     for row in range(1, picture.row + 1):
         for column in range(1, 4):
@@ -776,7 +860,7 @@ def fill_quote_year(plan, workbook, path):
         if note not in plan.period_warnings:plan.period_warnings.append(note)
 
 
-def read_quotes(paths, approved_notes=None):
+def read_quotes(paths, approved_notes=None, image_review=None):
     plans = []
     unmatched = set()
     for number, path in enumerate(paths, 1):
@@ -809,6 +893,12 @@ def read_quotes(paths, approved_notes=None):
                         match = (next(iter(media)) if plan.outdoor and len(media) == 1
                                  else image_media(sheet, p, workbook_media))
                         if match in media:
+                            substitute=(image_review or {}).get(f"{number}:{p.sheet}!{p.start}:{p.member}",{}).get("guide_picture")
+                            if substitute:
+                                references=[q for q in pictures if GUIDE.search(q.sheet) and f"{q.sheet}!{q.start}:{q.member}"==substitute]
+                                if len(references)!=1:
+                                    raise ValueError("지정한 제작가이드의 예시 그림을 찾을 수 없습니다.")
+                                p=replace(p,data=references[0].data)
                             plan.pictures[match].append(p)
                         elif not match:
                             unmatched.add((number, p.sheet, p.start, p.member))
