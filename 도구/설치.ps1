@@ -13,7 +13,7 @@ if ($RepositoryUrl -and $RepositoryUrl -cnotmatch '^https://github\.com/[A-Za-z0
 }
 
 $files = @(
-    '.gitignore', '.gitattributes', 'AGENTS.md', 'README.md', 'VERSION',
+    '.gitignore', '.gitattributes', 'AGENTS.md', 'README.md', 'CHANGELOG.md', '도구/변경안내.ps1', '도구/개인설정안내.md', 'VERSION',
     '.agents/skills/mix/SKILL.md', '.agents/skills/hwp-docs/SKILL.md',
     '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx',
     '.agents/skills/ppt/scripts/workbook.py', '.agents/skills/ppt/scripts/proposal.py',
@@ -63,6 +63,7 @@ $toolsDir = Join-Path $root '도구'
 $runtime = Join-Path $toolsDir '.runtime'
 $nodeRoot = Join-Path $toolsDir 'node'
 New-Item -ItemType Directory -Path $runtime,$nodeRoot -Force | Out-Null
+& (Join-Path $toolsDir '변경안내.ps1') -Target $root -Prepare -Previous ([version][IO.File]::ReadAllText((Join-Path $root 'VERSION')).Trim())
 $architecture = $env:PROCESSOR_ARCHITECTURE
 if ($env:PROCESSOR_ARCHITEW6432) { $architecture = $env:PROCESSOR_ARCHITEW6432 }
 $nodeHashes = @{

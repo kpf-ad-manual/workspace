@@ -52,3 +52,9 @@
 /도구/.runtime/
 /도구/node_modules/
 /.codex/
+
+!/CHANGELOG.md
+!/도구/배포.md
+!/도구/개인설정안내.md
+!/도구/변경안내.ps1
+/내정보/
