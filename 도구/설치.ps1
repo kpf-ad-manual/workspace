@@ -14,7 +14,7 @@ if ($RepositoryUrl -and $RepositoryUrl -cnotmatch '^https://github\.com/[A-Za-z0
 
 [void][IO.Directory]::CreateDirectory((Join-Path $root '다운로드'))
 $files = @(
-    '.gitignore', '.gitattributes', 'AGENTS.md', 'README.md', 'CHANGELOG.md', '도구/변경안내.ps1', '도구/개인설정안내.md', 'VERSION',
+    '.gitignore', '.gitattributes', 'AGENTS.md', 'README.md', 'CHANGELOG.md', '도구/변경안내.ps1', '도구/개인설정안내.md', '도구/기본메일양식.md', 'VERSION',
     '.agents/skills/mix/SKILL.md', '.agents/skills/hwp-docs/SKILL.md',
     '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx', '.agents/skills/ppt/assets/cover.xml',
     '.agents/skills/ppt/scripts/workbook.py', '.agents/skills/ppt/scripts/proposal.py',

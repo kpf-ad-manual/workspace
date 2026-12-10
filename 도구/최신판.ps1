@@ -26,7 +26,7 @@ $pptPaths = @(
     '.agents/skills/kpf-ppt/scripts/fix-slidenum.py'
 )
 $needsPpt = @($pptPaths | Where-Object { !(Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf) }).Count -gt 0
-$noticeFiles = @('CHANGELOG.md', '도구/변경안내.ps1', '도구/개인설정안내.md')
+$noticeFiles = @('CHANGELOG.md', '도구/변경안내.ps1', '도구/개인설정안내.md', '도구/기본메일양식.md')
 $needsNotice = @($noticeFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf) }).Count -gt 0
 function Show-Pending {
     if (!$needsNotice) { & (Join-Path $root '도구/변경안내.ps1') -Target $root }
