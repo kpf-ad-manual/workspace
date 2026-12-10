@@ -12,6 +12,7 @@ if ($RepositoryUrl -and $RepositoryUrl -cnotmatch '^https://github\.com/[A-Za-z0
     throw '공개 GitHub 저장소 주소를 입력해 주세요.'
 }
 
+[void][IO.Directory]::CreateDirectory((Join-Path $root '다운로드'))
 $files = @(
     '.gitignore', '.gitattributes', 'AGENTS.md', 'README.md', 'CHANGELOG.md', '도구/변경안내.ps1', '도구/개인설정안내.md', 'VERSION',
     '.agents/skills/mix/SKILL.md', '.agents/skills/hwp-docs/SKILL.md',

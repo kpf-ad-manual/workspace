@@ -6,6 +6,7 @@ if ($Target) { $root = (Resolve-Path -LiteralPath $Target).ProviderPath }
 $runtime = Join-Path $root '도구/.runtime'
 $installedVersion = Join-Path $root 'VERSION'
 $current = [version][IO.File]::ReadAllText($installedVersion).Trim()
+[void][IO.Directory]::CreateDirectory((Join-Path $root '다운로드'))
 $pptPaths = @(
     '.agents/skills/ppt/SKILL.md', '.agents/skills/ppt/assets/master.pptx', '.agents/skills/ppt/assets/cover.xml',
     '.agents/skills/ppt/scripts/workbook.py', '.agents/skills/ppt/scripts/proposal.py',

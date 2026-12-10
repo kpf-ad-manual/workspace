@@ -1306,6 +1306,9 @@ def main():
         ap.error("보이는 견적안이 여러 개입니다. 선택한 --plan 또는 --all을 지정해 주세요.")
     output = args.output.resolve()
     pdf = output.with_suffix(".pdf")
+    proposal_name = re.fullmatch(r"[0-9]{2,3}_제안_([0-9]{6}_.+_.+)", output.stem)
+    if proposal_name:
+        pdf = output.parent / "공유용" / (proposal_name.group(1) + ".pdf")
     if output.exists() or pdf.exists():
         ap.error("기존 제안서를 유지합니다. 출력 이름에 새 버전을 붙여 주세요.")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -1331,6 +1334,7 @@ def main():
             if stream.read(5) != b"%PDF-":
                 raise ValueError("PowerPoint의 출력 형식이 PDF가 아닙니다.")
         verify_rendered_words(staged, staged_pdf)
+        pdf.parent.mkdir(exist_ok=True)
         files = []
         try:
             # Exclusive creation prevents replacing a file created after the check above.
