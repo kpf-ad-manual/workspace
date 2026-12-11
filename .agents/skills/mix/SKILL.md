@@ -79,6 +79,8 @@ description: 광고주 상담으로 온라인 렙사와 옥외 매체사에 보�
 
 연결된 기록장의 `add_mix_reply`에 `request_number`, `rep`(렙사명), `received_date`(회신 메일에서 확인한 `YYYY-MM-DD`, 모르면 빈 문자열), `total`(제안 총액), `cost_basis`, `conditions`(할증·재고·취소 등 내부 검토용 요점), `excluded`(제안에서 뺀 매체와 확인된 이유), `lines`를 보낸다. 제안 엑셀의 실제 매체 행만 읽고 `Sub Total`과 `Total`을 매체 줄에 넣지 않는다. `total`에는 총액을 한 번만 읽어 넣는다. `cost_basis`는 `VAT 및 재단수수료 포함`, `VAT 포함·재단수수료 별도`, `VAT 및 재단수수료 별도` 중 제안서에서 확인된 기준이며 불명확하면 빈 문자열이다. 총액과 매체별 금액은 같은 기준의 원 단위 정수로 맞추고 모르면 `null`을 보낸다. 수수료나 VAT를 계산해서 금액을 보정하지 않는다.
 
+회신 `lines[].period`에는 원본 엑셀에 적힌 기간만 넣는다. 「(연도 미기재)」 같은 덧말을 붙이지 않는다.
+
 `lines`에는 `group`(온라인·PC방 등 매체군), `medium`, `product`, `amount`, `impressions`, `unit_price`, `purchase_unit`(CPM 등), `period`, `public_notes`를 보낸다. 확인된 노출수는 원문과 같은 의미의 정수(소수로 표시된 예상치나 보장치는 반올림해 약으로 표기)로 보낸다. 불명확한 숫자는 `null`, 모르는 텍스트는 빈 문자열, 공개할 특이사항이 없으면 `public_notes`는 빈 배열로 보낸다. `public_notes`에는 광고주가 알아야 할 타기팅·소재·부킹·보장 범위·취소 조건만 각각 한 문장 한 줄로 담는다. `~하십시오`는 쓰지 않는다. 렙사의 내부 단가 계산, 타기팅 할증률, 다른 매체사 정보는 `public_notes`나 `excluded`에 넣지 않는다.
 
 원본 제안서가 첨부됐으면 `attachment_expected: true`를 보내고 런타임이 제공한 XLSX 파일 참조 한 개를 `attachments`에 넘긴다. 파일 ID나 URL을 만들어 채우지 않는다. 파일 참조가 없더라도 회신 저장은 시도하고, 응답에 `attachment_warning`이 있으면 원본을 보관하지 못했다는 사실을 한 줄로 알린다.
